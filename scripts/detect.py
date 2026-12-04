@@ -113,6 +113,30 @@ def classify(root: Path, files: list[str]) -> tuple[set[str], dict[str, list[str
     return found, why, has_dockerfile
 
 
+def other_scanners(root: Path, policy: dict, repo: str) -> list[dict]:
+    """Scanning set up outside censcan: workflow files or Dependabot config that match a pattern."""
+    mode = policy.get("other_scanners", "block")
+    if mode == "off" or repo.endswith("/censcan"):
+        return []
+    pattern = re.compile("|".join(policy.get("other_scanner_patterns") or []), re.I)
+    if not pattern.pattern:
+        return []
+    hits: list[dict] = []
+    gh = root / ".github"
+    candidates = sorted((gh / "workflows").glob("*.y*ml")) if (gh / "workflows").is_dir() else []
+    for wf in candidates:
+        for n, line in enumerate(wf.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
+            if "censcan" in line or line.lstrip().startswith("#"):
+                continue
+            m = pattern.search(line)
+            if m:
+                hits.append({"path": str(wf.relative_to(root)), "line": n, "match": m.group(0).lower()})
+    for name in ("dependabot.yml", "dependabot.yaml"):
+        if (gh / name).is_file():
+            hits.append({"path": f".github/{name}", "line": 1, "match": "dependabot"})
+    return hits
+
+
 def plan(root: Path, policy: dict, repo: str, image_input: str = "") -> dict:
     profile = load_yaml(root / ".scan-profile.yml") or load_yaml(root / ".scan-profile.yaml")
     excludes = list(policy.get("exclude_paths") or []) + list(profile.get("paths_ignore") or [])
@@ -160,9 +184,13 @@ def plan(root: Path, policy: dict, repo: str, image_input: str = "") -> dict:
     if disabled:
         scans = []
         notes.insert(0, "Scanning is disabled for this repo in censcan's policy.yml (disabled:). Nothing was scanned.")
+    others = [] if disabled else other_scanners(root, policy, repo)
+    if others:
+        notes.append(f"{len(others)} scanner reference(s) outside censcan; see the policy findings in the report.")
     return {
         "repo": repo,
         "disabled": disabled,
+        "other_scanners": others,
         "scans": scans,
         "mode": mode,
         "image": image,
@@ -214,6 +242,8 @@ def main() -> int:
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
             fh.write(f"scans={json.dumps(result['scans'])}\n")
             fh.write(f"disabled={str(result['disabled']).lower()}\n")
+            fh.write(f"other_scanners={json.dumps(result['other_scanners'])}\n")
+            fh.write(f"other_scanners_mode={load_yaml(Path(args.policy)).get('other_scanners', 'block')}\n")
             fh.write(f"mode={result['mode']}\n")
             fh.write(f"image={result['image']}\n")
             fh.write(f"semgrep_config={result['semgrep_config']}\n")

@@ -15,7 +15,7 @@ SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/stdout}"
 
 echo "| Repo | Status | Other scanning (censcan should be the only one) |" >> "$SUMMARY"; echo "|---|---|---|" >> "$SUMMARY"
 # Anything here in a repo's workflows means scanning outside censcan.
-OTHER_SCANNERS='aquasecurity/trivy|trivy (fs|image|config|repo)|semgrep|github/codeql-action|snyk|gitleaks|trufflehog|anchore/|grype|checkov|tfsec|kics|sonarsource|sonar-scanner|actions/dependency-review-action|ossf/scorecard|kere-sifon/ci-mvp|npm audit|pip-audit|bandit|zaproxy'
+OTHER_SCANNERS="$(python3 -c "import yaml;print('|'.join(yaml.safe_load(open('$HERE/policy.yml')).get('other_scanner_patterns') or ['^\$']))")"
 row() { echo "| $1 | $2 | ${3:-none} |" >> "$SUMMARY"; }
 CONTENT_B64="$(base64 -w0 < "$TEMPLATE")"
 PR_BODY="$(cat <<BODY

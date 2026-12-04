@@ -46,6 +46,7 @@ jobs:
     outputs:
       scans: ${{ steps.plan.outputs.scans }}
       disabled: ${{ steps.plan.outputs.disabled }}
+      other_scanners: ${{ steps.plan.outputs.other_scanners }}
       mode: ${{ steps.plan.outputs.mode }}
       image: ${{ steps.plan.outputs.image }}
       semgrep_config: ${{ steps.plan.outputs.semgrep_config }}
@@ -177,11 +178,12 @@ jobs:
         env:
           MODE: ${{ needs.detect.outputs.mode }}
           EXPECTED: ${{ needs.detect.outputs.scans }}
+          OTHER: ${{ needs.detect.outputs.other_scanners || '[]' }}
         run: |
           python "$CENSCAN_DIR/scripts/gate.py" --findings results/findings.json \
             --policy "$CENSCAN_DIR/policy.yml" --exceptions "$CENSCAN_DIR/exceptions.yml" \
             --mode "$MODE" --expected "$EXPECTED" --present "$(cat results/present.json)" \
-            --out results/verdict.json
+            --other "$OTHER" --out results/verdict.json
       - name: AWS credentials (ci-triage bucket)
         id: aws
         if: needs.detect.outputs.disabled != 'true' && needs.detect.outputs.s3_bucket != '' && needs.detect.outputs.aws_role_arn != ''

@@ -126,3 +126,24 @@ def test_disabled_repo_plans_no_scans(tmp_path):
     assert not detect.plan(repo, {"disabled": ["o/off"]}, "o/on")["disabled"]
     v = gate.judge([], {}, [], "o/off", "enforce", dt.date(2026, 12, 3), [], [])
     assert not v["fail"] and not v["notify"]
+
+
+def test_other_scanners_detected_and_blocking(tmp_path):
+    policy = {"other_scanners": "block", "other_scanner_patterns": ["github/codeql-action", "npm audit", "semgrep"],
+              "gates": {"policy": ["HIGH"]}}
+    repo = make_repo(tmp_path, {
+        "a.py": "x=1\n",
+        ".github/workflows/ci.yml": "steps:\n  - uses: github/codeql-action/init@v3\n  - run: npm audit\n  # semgrep later\n",
+        ".github/workflows/security-scan.yml": "    uses: kere-sifon/censcan/.github/workflows/scan.yml@main\n",
+        ".github/dependabot.yml": "version: 2\n",
+    })
+    p = detect.plan(repo, policy, "o/r")
+    assert [(o["path"], o["match"]) for o in p["other_scanners"]] == [
+        (".github/workflows/ci.yml", "github/codeql-action"), (".github/workflows/ci.yml", "npm audit"),
+        (".github/dependabot.yml", "dependabot")]
+    f = gate.policy_findings(p["other_scanners"], policy)
+    v = gate.judge(f, policy, [], "o/r", "enforce", dt.date(2026, 12, 4), [], [])
+    assert v["fail"] and len(v["blocking"]) == 3
+    assert gate.policy_findings(p["other_scanners"], {**policy, "other_scanners": "warn"})[0]["severity"] == "MEDIUM"
+    assert detect.plan(repo, {**policy, "other_scanners": "off"}, "o/r")["other_scanners"] == []
+    assert detect.plan(repo, policy, "kere-sifon/censcan")["other_scanners"] == []

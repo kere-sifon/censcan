@@ -75,6 +75,17 @@ def judge(findings: list[dict], policy: dict, exceptions: list[dict], repo: str,
             "blocking": blocking, "expired_exceptions": expired, "accepted": accepted, "other": other}
 
 
+def policy_findings(others: list[dict], policy: dict) -> list[dict]:
+    """Turn scanner references found outside censcan into findings the gate can judge."""
+    mode = policy.get("other_scanners", "block")
+    if mode == "off":
+        return []
+    sev = "HIGH" if mode == "block" else "MEDIUM"
+    return [{"scan": "policy", "tool": "censcan", "id": "other-scanner", "severity": sev,
+             "title": f"Scanning outside censcan ({o['match']}); remove it, censcan is the only scanner",
+             "path": o["path"], "line": o.get("line")} for o in others]
+
+
 def summary_md(v: dict) -> str:
     icon = "❌" if v["fail"] else ("⚠️" if v["blocking"] or v["expired_exceptions"] else "✅")
     lines = [f"## {icon} censcan: {v['headline']}", "",
@@ -111,12 +122,15 @@ def main() -> int:
     ap.add_argument("--mode", default="audit")
     ap.add_argument("--expected", default="[]", help="JSON list of scans the plan ran")
     ap.add_argument("--present", default="[]", help="JSON list of scans that produced output")
+    ap.add_argument("--other", default="[]", help="JSON list of scanner references outside censcan")
     ap.add_argument("--out", default="verdict.json")
     ap.add_argument("--today", default=None)
     a = ap.parse_args()
 
     today = dt.date.fromisoformat(a.today) if a.today else dt.date.today()
-    v = judge(json.loads(Path(a.findings).read_text()), load_yaml(a.policy),
+    policy = load_yaml(a.policy)
+    findings = json.loads(Path(a.findings).read_text()) + policy_findings(json.loads(a.other or "[]"), policy)
+    v = judge(findings, policy,
               load_yaml(a.exceptions).get("exceptions") or [], a.repo, a.mode, today,
               json.loads(a.expected), json.loads(a.present))
     Path(a.out).write_text(json.dumps(v, indent=1), encoding="utf-8")

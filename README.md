@@ -64,7 +64,7 @@ role is assumed via OIDC, and its trust policy only accepts kere-sifon repos.
 3. **Push** this folder as public `kere-sifon/censcan` (callers check out its scripts without a token,
    and personal-account repos can only call a public reusable workflow).
 4. **GitHub App for enroll** (org-owned, installed on all kere-sifon repos): Contents, Pull requests
-   and Workflows read/write. Save its ID as the censcan **repo** variable `CENSCAN_APP_ID` and its
+   and Workflows read/write. Save its Client ID as the censcan **repo** variable `CENSCAN_APP_CLIENT_ID` and its
    private key as the **repo** secret `CENSCAN_APP_PRIVATE_KEY`.
 5. **Check it:** censcan's own push runs `security-scan` against itself. Then run **censcan-enroll**
    by hand with `apply` unchecked and read the dry-run table, then once with `apply` ticked.

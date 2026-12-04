@@ -10,7 +10,7 @@ HERE="$(cd "$(dirname "$0")/.." && pwd)"
 TEMPLATE="$HERE/templates/security-scan.yml"
 TARGET=".github/workflows/security-scan.yml"
 BRANCH="censcan/enroll"
-SKIP="$(python3 -c "import yaml,sys;print('\n'.join(yaml.safe_load(open('$HERE/policy.yml')).get('enroll_skip') or []))")"
+SKIP="$(python3 -c "import yaml;p=yaml.safe_load(open('$HERE/policy.yml'));print('\n'.join((p.get('enroll_skip') or [])+(p.get('disabled') or [])))")"
 SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/stdout}"
 
 echo "| Repo | Status |" >> "$SUMMARY"; echo "|---|---|" >> "$SUMMARY"
@@ -30,7 +30,7 @@ gh repo list "$ORG" --limit 500 --no-archived --source --json nameWithOwner,defa
   --jq '.[] | select(.defaultBranchRef != null) | "\(.nameWithOwner) \(.defaultBranchRef.name)"' |
 while read -r repo branch; do
   [ "$repo" = "$ORG/censcan" ] && continue
-  if grep -qx "$repo" <<< "$SKIP"; then echo "| $repo | skipped (enroll_skip) |" >> "$SUMMARY"; continue; fi
+  if grep -qx "$repo" <<< "$SKIP"; then echo "| $repo | skipped (enroll_skip/disabled) |" >> "$SUMMARY"; continue; fi
 
   # Enrolled already if any workflow calls censcan's scan.yml (standalone caller or pipeline gate).
   gated=""

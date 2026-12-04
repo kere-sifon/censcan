@@ -42,6 +42,8 @@ A repo can tune its plan with an optional `.scan-profile.yml` (see `templates/sc
   all fail it. The only ways through are fixing the finding or adding an exception.
 - **audit** reports and never fails. Only `policy.yml` can put a repo in audit (under `repos:`);
   a repo's own `.scan-profile.yml` can tighten to enforce but can't relax itself.
+- `disabled:` in `policy.yml` is the off switch: a listed repo skips every scan and passes at once,
+  so its pipeline carries on, and the enroll job leaves it alone. Remove the line to turn scanning back on.
 - `exceptions.yml` accepts specific findings. Each needs `id`, `reason`, `owner`, `expires`.
   Expired entries stop matching and block in enforce mode.
 

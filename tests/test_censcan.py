@@ -117,3 +117,12 @@ def test_settings_config_with_variable_override(monkeypatch):
 def test_fork_pr_never_uses_home_runner(monkeypatch):
     monkeypatch.setenv("IS_FORK_PR", "true")
     assert detect.settings({"runner": "homelab-k8s"})["runner"] == "ubuntu-latest"
+
+
+def test_disabled_repo_plans_no_scans(tmp_path):
+    repo = make_repo(tmp_path, {"a.py": "x=1\n", "main.tf": "x\n"})
+    p = detect.plan(repo, {"default_mode": "enforce", "disabled": ["o/off"]}, "o/off")
+    assert p["disabled"] and p["scans"] == []
+    assert not detect.plan(repo, {"disabled": ["o/off"]}, "o/on")["disabled"]
+    v = gate.judge([], {}, [], "o/off", "enforce", dt.date(2026, 12, 3), [], [])
+    assert not v["fail"] and not v["notify"]

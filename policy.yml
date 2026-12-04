@@ -27,5 +27,10 @@ repos:
   kere-sifon/homelab-k8s:
     mode: audit   # Dec 2026: 12 high IaC findings (pod security contexts) to work through, then remove
 
-# Repos the enroll job never opens a PR on.
+# Off switch. Listed repos skip every scan and pass straight away (pipelines that need the
+# scan carry on); nothing in the repo changes. The enroll job also leaves them alone.
+disabled: []
+#  - kere-sifon/some-repo
+
+# Repos the enroll job never opens a PR on (scanning continues if already enrolled).
 enroll_skip: []

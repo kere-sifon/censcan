@@ -156,8 +156,13 @@ def plan(root: Path, policy: dict, repo: str, image_input: str = "") -> dict:
         raise SystemExit(f"invalid mode: {mode}")
 
     scans = [s for s in ALL_SCANS if s in found]
+    disabled = repo in (policy.get("disabled") or [])
+    if disabled:
+        scans = []
+        notes.insert(0, "Scanning is disabled for this repo in censcan's policy.yml (disabled:). Nothing was scanned.")
     return {
         "repo": repo,
+        "disabled": disabled,
         "scans": scans,
         "mode": mode,
         "image": image,
@@ -208,6 +213,7 @@ def main() -> int:
     if args.github_output:
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
             fh.write(f"scans={json.dumps(result['scans'])}\n")
+            fh.write(f"disabled={str(result['disabled']).lower()}\n")
             fh.write(f"mode={result['mode']}\n")
             fh.write(f"image={result['image']}\n")
             fh.write(f"semgrep_config={result['semgrep_config']}\n")
@@ -218,6 +224,9 @@ def main() -> int:
         summary = os.environ.get("GITHUB_STEP_SUMMARY")
         if summary:
             with open(summary, "a", encoding="utf-8") as fh:
+                if result["disabled"]:
+                    fh.write("### censcan: disabled\n\n> " + result["notes"][0] + "\n")
+                    return 0
                 fh.write(f"### censcan plan ({result['mode']} mode)\n\n| Scan | Why |\n|---|---|\n")
                 for s in result["scans"]:
                     fh.write(f"| {s} | {', '.join(result['reasons'][s])} |\n")

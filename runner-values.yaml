@@ -1,0 +1,14 @@
+template:
+  spec:
+    containers:
+      - name: runner
+        image: ghcr.io/actions/actions-runner:latest
+        command: ["/home/runner/run.sh"]
+        env:
+          - name: NTFY_TOKEN
+            valueFrom:
+              secretKeyRef: { name: censcan-ntfy, key: NTFY_TOKEN }
+        resources:
+          requests: { cpu: 500m, memory: 1Gi }
+          limits: { memory: 3Gi }
+

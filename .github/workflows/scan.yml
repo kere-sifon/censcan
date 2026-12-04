@@ -204,14 +204,15 @@ jobs:
         if: steps.gate.outputs.notify == 'true' && needs.detect.outputs.ntfy_url != ''
         env:
           NTFY_URL: ${{ needs.detect.outputs.ntfy_url }}
-          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+          NTFY_TOKEN_SECRET: ${{ secrets.NTFY_TOKEN }}   # repo secret, if passed; else the runner pod's NTFY_TOKEN env
           HEADLINE: ${{ steps.gate.outputs.headline }}
           BLOCKING: ${{ steps.gate.outputs.blocking }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           prio=default; tags=warning
           [ "$BLOCKING" = "true" ] && prio=high && tags=rotating_light
-          auth=(); [ -n "$NTFY_TOKEN" ] && auth=(-H "Authorization: Bearer $NTFY_TOKEN")
+          token="${NTFY_TOKEN_SECRET:-${NTFY_TOKEN:-}}"
+          auth=(); [ -n "$token" ] && auth=(-H "Authorization: Bearer $token")
           curl -fsS --max-time 15 "${auth[@]}" \
             -H "Title: censcan ${GITHUB_REPOSITORY#*/}" -H "Priority: $prio" -H "Tags: $tags" \
             -H "Click: $RUN_URL" -d "$HEADLINE" "$NTFY_URL" || echo "::warning::ntfy push failed"

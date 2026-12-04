@@ -119,6 +119,9 @@ jobs:
           path: ~/.cache/trivy
           key: trivy-db-${{ runner.os }}-${{ github.run_id }}
           restore-keys: trivy-db-${{ runner.os }}-
+      - name: Move censcan out of the scanned tree
+        # Otherwise the scanners would scan censcan's own files along with the repo.
+        run: mv "$CENSCAN_DIR" "$RUNNER_TEMP/censcan"
       - name: Run ${{ matrix.scan }}
         env:
           IMAGE_REF: ${{ needs.detect.outputs.image }}
@@ -128,7 +131,7 @@ jobs:
           TRIVY_DB_REPOSITORY: ${{ needs.detect.outputs.trivy_db_repository }}
           TRIVY_USERNAME: ${{ secrets.CENSCAN_REGISTRY_USER }}
           TRIVY_PASSWORD: ${{ secrets.CENSCAN_REGISTRY_TOKEN }}
-        run: bash "$CENSCAN_DIR/scripts/run-scan.sh" "${{ matrix.scan }}" "$RUNNER_TEMP/censcan-out"
+        run: bash "$RUNNER_TEMP/censcan/scripts/run-scan.sh" "${{ matrix.scan }}" "$RUNNER_TEMP/censcan-out"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: censcan-${{ matrix.scan }}

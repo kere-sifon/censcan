@@ -13,7 +13,10 @@ BRANCH="censcan/enroll"
 SKIP="$(python3 -c "import yaml;p=yaml.safe_load(open('$HERE/policy.yml'));print('\n'.join((p.get('enroll_skip') or [])+(p.get('disabled') or [])))")"
 SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/stdout}"
 
-echo "| Repo | Status |" >> "$SUMMARY"; echo "|---|---|" >> "$SUMMARY"
+echo "| Repo | Status | Other scanning (censcan should be the only one) |" >> "$SUMMARY"; echo "|---|---|---|" >> "$SUMMARY"
+# Anything here in a repo's workflows means scanning outside censcan.
+OTHER_SCANNERS='aquasecurity/trivy|trivy (fs|image|config|repo)|semgrep|github/codeql-action|snyk|gitleaks|trufflehog|anchore/|grype|checkov|tfsec|kics|sonarsource|sonar-scanner|actions/dependency-review-action|ossf/scorecard|kere-sifon/ci-mvp|npm audit|pip-audit|bandit|zaproxy'
+row() { echo "| $1 | $2 | ${3:-none} |" >> "$SUMMARY"; }
 CONTENT_B64="$(base64 -w0 < "$TEMPLATE")"
 PR_BODY="$(cat <<BODY
 Adds the thin caller for [censcan](https://github.com/$ORG/censcan). Scans are picked from this repo's contents; tune them with an optional \`.scan-profile.yml\`.
@@ -30,7 +33,7 @@ gh repo list "$ORG" --limit 500 --no-archived --source --json nameWithOwner,defa
   --jq '.[] | select(.defaultBranchRef != null) | "\(.nameWithOwner) \(.defaultBranchRef.name)"' |
 while read -r repo branch; do
   [ "$repo" = "$ORG/censcan" ] && continue
-  if grep -qx "$repo" <<< "$SKIP"; then echo "| $repo | skipped (enroll_skip/disabled) |" >> "$SUMMARY"; continue; fi
+  if grep -qx "$repo" <<< "$SKIP"; then row "$repo" "skipped (enroll_skip/disabled)" "not checked"; continue; fi
 
   # Enrolled already if any workflow calls censcan's scan.yml (standalone caller or pipeline gate).
   gated=""
@@ -39,12 +42,17 @@ while read -r repo branch; do
   if out="$(gh api "repos/$repo/contents/.github/workflows?ref=$branch" --jq '.[] | select(.type=="file") | .path' 2>/dev/null)"; then
     wfs="$out"
   fi
+  others=""
   for wf in $wfs; do
-    [ "$wf" = "$TARGET" ] && continue
-    if body="$(gh api -H "Accept: application/vnd.github.raw" "repos/$repo/contents/$wf?ref=$branch" 2>/dev/null)" \
-         && grep -q "$ORG/censcan/.github/workflows/scan.yml@" <<< "$body"; then gated="$wf"; break; fi
+    body="$(gh api -H "Accept: application/vnd.github.raw" "repos/$repo/contents/$wf?ref=$branch" 2>/dev/null)" || continue
+    if [ "$wf" != "$TARGET" ] && grep -q "$ORG/censcan/.github/workflows/scan.yml@" <<< "$body"; then gated="$wf"; fi
+    hits="$(grep -v "censcan" <<< "$body" | grep -ioE "$OTHER_SCANNERS" | tr 'A-Z' 'a-z' | sort -u | paste -sd, - || true)"
+    [ -n "$hits" ] && others="${others:+$others; }$(basename "$wf"): $hits"
   done
-  if [ -n "$gated" ]; then echo "| $repo | enrolled (pipeline gate in $gated) |" >> "$SUMMARY"; continue; fi
+  if gh api "repos/$repo/contents/.github/dependabot.yml?ref=$branch" >/dev/null 2>&1; then
+    others="${others:+$others; }dependabot.yml"
+  fi
+  if [ -n "$gated" ]; then row "$repo" "enrolled (pipeline gate in $gated)" "$others"; continue; fi
 
   current=""
   if out="$(gh api "repos/$repo/contents/$TARGET?ref=$branch" --jq .content 2>/dev/null)"; then
@@ -52,12 +60,12 @@ while read -r repo branch; do
   fi
   if [ -n "$current" ]; then
     if [ "$current" = "$CONTENT_B64" ]; then status="enrolled"; else status="enrolled (differs from template)"; fi
-    echo "| $repo | $status |" >> "$SUMMARY"; continue
+    row "$repo" "$status" "$others"; continue
   fi
   if [ -n "$(gh pr list -R "$repo" --head "$BRANCH" --state open --json number --jq '.[].number' 2>/dev/null || true)" ]; then
-    echo "| $repo | PR already open |" >> "$SUMMARY"; continue
+    row "$repo" "PR already open" "$others"; continue
   fi
-  if [ "$APPLY" != "--apply" ]; then echo "| $repo | would open PR (dry run) |" >> "$SUMMARY"; continue; fi
+  if [ "$APPLY" != "--apply" ]; then row "$repo" "would open PR (dry run)" "$others"; continue; fi
 
   base_sha="$(gh api "repos/$repo/git/ref/heads/$branch" --jq .object.sha)"
   gh api -X POST "repos/$repo/git/refs" -f ref="refs/heads/$BRANCH" -f sha="$base_sha" >/dev/null 2>&1 || \
@@ -67,5 +75,5 @@ while read -r repo branch; do
   url="$(gh pr create -R "$repo" --base "$branch" --head "$BRANCH" \
     --title "ci: enroll in censcan security scanning" \
     --body "$PR_BODY")"
-  echo "| $repo | PR opened: $url |" >> "$SUMMARY"
+  row "$repo" "PR opened: $url" "$others"
 done

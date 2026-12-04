@@ -1,0 +1,212 @@
+# censcan: central security scanning for kere-sifon repos.
+# Repos call this with a thin caller (templates/security-scan.yml). It works out
+# which scans apply, runs them in parallel, gates against policy.yml, uploads the
+# results to the ci-triage S3 bucket and pushes a ntfy alert when something needs eyes.
+name: censcan-scan
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: runs-on label (ARC scale set name). Default from org var CENSCAN_RUNNER.
+        type: string
+        default: ""
+      image-ref:
+        description: Image to scan when the repo builds one (overrides .scan-profile.yml image).
+        type: string
+        default: ""
+      censcan-ref:
+        description: Branch, tag or SHA of kere-sifon/censcan to take scripts and policy from.
+        type: string
+        default: main
+    outputs:
+      blocking:
+        description: true when the gate failed the run
+        value: ${{ jobs.report.outputs.blocking }}
+
+permissions:
+  contents: read
+
+env:
+  CENSCAN_DIR: .censcan
+
+jobs:
+  detect:
+    name: detect
+    # Tiny job; on GitHub-hosted unless CENSCAN_RUNNER is visible to the repo.
+    runs-on: ${{ inputs.runner || vars.CENSCAN_RUNNER || 'ubuntu-latest' }}
+    outputs:
+      scans: ${{ steps.plan.outputs.scans }}
+      mode: ${{ steps.plan.outputs.mode }}
+      image: ${{ steps.plan.outputs.image }}
+      semgrep_config: ${{ steps.plan.outputs.semgrep_config }}
+      ignore_unfixed: ${{ steps.plan.outputs.ignore_unfixed }}
+      exclude_paths: ${{ steps.plan.outputs.exclude_paths }}
+      runner: ${{ steps.plan.outputs.runner }}
+      s3_bucket: ${{ steps.plan.outputs.s3_bucket }}
+      s3_prefix: ${{ steps.plan.outputs.s3_prefix }}
+      aws_region: ${{ steps.plan.outputs.aws_region }}
+      aws_role_arn: ${{ steps.plan.outputs.aws_role_arn }}
+      ntfy_url: ${{ steps.plan.outputs.ntfy_url }}
+      trivy_db_repository: ${{ steps.plan.outputs.trivy_db_repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: kere-sifon/censcan
+          ref: ${{ inputs.censcan-ref }}
+          path: ${{ env.CENSCAN_DIR }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --quiet -r "$CENSCAN_DIR/requirements.txt"
+      - id: plan
+        env:
+          IMAGE_INPUT: ${{ inputs.image-ref }}
+          RUNNER_INPUT: ${{ inputs.runner }}
+          IS_FORK_PR: ${{ github.event.pull_request.head.repo.fork || 'false' }}
+          VAR_CENSCAN_RUNNER: ${{ vars.CENSCAN_RUNNER }}
+          VAR_SCAN_RESULTS_S3_BUCKET: ${{ vars.SCAN_RESULTS_S3_BUCKET }}
+          VAR_SCAN_RESULTS_S3_PREFIX: ${{ vars.SCAN_RESULTS_S3_PREFIX }}
+          VAR_SCAN_RESULTS_AWS_REGION: ${{ vars.SCAN_RESULTS_AWS_REGION }}
+          VAR_CENSCAN_AWS_ROLE_ARN: ${{ vars.CENSCAN_AWS_ROLE_ARN }}
+          VAR_NTFY_URL: ${{ vars.NTFY_URL }}
+          VAR_TRIVY_DB_REPOSITORY: ${{ vars.TRIVY_DB_REPOSITORY }}
+        run: |
+          python "$CENSCAN_DIR/scripts/detect.py" --repo-root . \
+            --policy "$CENSCAN_DIR/policy.yml" --config "$CENSCAN_DIR/config.yml" \
+            --image "$IMAGE_INPUT" --runner "$RUNNER_INPUT" --github-output
+
+  scan:
+    name: scan (${{ matrix.scan }})
+    needs: detect
+    runs-on: ${{ needs.detect.outputs.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        scan: ${{ fromJSON(needs.detect.outputs.scans) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: kere-sifon/censcan
+          ref: ${{ inputs.censcan-ref }}
+          path: ${{ env.CENSCAN_DIR }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: matrix.scan == 'sast' || matrix.scan == 'ansible'
+        with:
+          python-version: "3.12"
+      - name: Trivy DB cache
+        if: contains(fromJSON('["sca","iac","container"]'), matrix.scan)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/trivy
+          key: trivy-db-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: trivy-db-${{ runner.os }}-
+      - name: Run ${{ matrix.scan }}
+        env:
+          IMAGE_REF: ${{ needs.detect.outputs.image }}
+          SEMGREP_CONFIG: ${{ needs.detect.outputs.semgrep_config }}
+          IGNORE_UNFIXED: ${{ needs.detect.outputs.ignore_unfixed }}
+          EXCLUDE_PATHS: ${{ needs.detect.outputs.exclude_paths }}
+          TRIVY_DB_REPOSITORY: ${{ needs.detect.outputs.trivy_db_repository }}
+          TRIVY_USERNAME: ${{ secrets.CENSCAN_REGISTRY_USER }}
+          TRIVY_PASSWORD: ${{ secrets.CENSCAN_REGISTRY_TOKEN }}
+        run: bash "$CENSCAN_DIR/scripts/run-scan.sh" "${{ matrix.scan }}" "$RUNNER_TEMP/censcan-out"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: censcan-${{ matrix.scan }}
+          path: ${{ runner.temp }}/censcan-out/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  report:
+    name: report
+    needs: [detect, scan]
+    if: always() && needs.detect.result == 'success'
+    runs-on: ${{ needs.detect.outputs.runner }}
+    permissions:
+      contents: read
+      id-token: write   # OIDC to AWS for the ci-triage S3 hand-off
+    outputs:
+      blocking: ${{ steps.gate.outputs.blocking }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: kere-sifon/censcan
+          ref: ${{ inputs.censcan-ref }}
+          path: ${{ env.CENSCAN_DIR }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --quiet -r "$CENSCAN_DIR/requirements.txt"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: censcan-*
+          path: raw
+          merge-multiple: true
+      - name: Collect
+        run: |
+          mkdir -p raw
+          python "$CENSCAN_DIR/scripts/collect.py" raw results
+      - name: Gate
+        id: gate
+        continue-on-error: true
+        env:
+          MODE: ${{ needs.detect.outputs.mode }}
+          EXPECTED: ${{ needs.detect.outputs.scans }}
+        run: |
+          python "$CENSCAN_DIR/scripts/gate.py" --findings results/findings.json \
+            --policy "$CENSCAN_DIR/policy.yml" --exceptions "$CENSCAN_DIR/exceptions.yml" \
+            --mode "$MODE" --expected "$EXPECTED" --present "$(cat results/present.json)" \
+            --out results/verdict.json
+      - name: AWS credentials (ci-triage bucket)
+        if: needs.detect.outputs.s3_bucket != '' && needs.detect.outputs.aws_role_arn != ''
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ needs.detect.outputs.aws_role_arn }}
+          aws-region: ${{ needs.detect.outputs.aws_region }}
+      - name: Upload to ci-triage
+        if: needs.detect.outputs.s3_bucket != '' && needs.detect.outputs.aws_role_arn != ''
+        env:
+          BUCKET: ${{ needs.detect.outputs.s3_bucket }}
+          PREFIX: ${{ needs.detect.outputs.s3_prefix }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          python "$CENSCAN_DIR/scripts/upload_s3.py" --dir results --bucket "$BUCKET" \
+            --prefix "$PREFIX" --repo "$GITHUB_REPOSITORY" --sha "$SHA"
+      - name: Notify ntfy
+        if: steps.gate.outputs.notify == 'true' && needs.detect.outputs.ntfy_url != ''
+        env:
+          NTFY_URL: ${{ needs.detect.outputs.ntfy_url }}
+          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+          HEADLINE: ${{ steps.gate.outputs.headline }}
+          BLOCKING: ${{ steps.gate.outputs.blocking }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          prio=default; tags=warning
+          [ "$BLOCKING" = "true" ] && prio=high && tags=rotating_light
+          auth=(); [ -n "$NTFY_TOKEN" ] && auth=(-H "Authorization: Bearer $NTFY_TOKEN")
+          curl -fsS --max-time 15 "${auth[@]}" \
+            -H "Title: censcan ${GITHUB_REPOSITORY#*/}" -H "Priority: $prio" -H "Tags: $tags" \
+            -H "Click: $RUN_URL" -d "$HEADLINE" "$NTFY_URL" || echo "::warning::ntfy push failed"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: censcan-results
+          path: results/
+          retention-days: 30
+      - name: Enforce gate
+        if: steps.gate.outcome == 'failure'
+        env:
+          HEADLINE: ${{ steps.gate.outputs.headline }}
+        run: |
+          echo "::error::censcan gate failed: $HEADLINE"
+          exit 1

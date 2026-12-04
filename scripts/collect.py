@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""Merge per-scan artifacts into the files ci-triage reads, plus one normalized list.
+
+Input dir holds whatever the scan jobs produced (trivy-*.json, semgrep.json,
+gitleaks.json, ansible-lint.json). Output dir gets:
+  trivy.json      every Trivy run merged into one report (ci-triage contract)
+  semgrep.json    as produced (ci-triage contract)
+  gitleaks.json   redacted secrets report (stored alongside, ci-triage ignores it today)
+  ansible-lint.json
+  findings.json   normalized findings for gate.py
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+from pathlib import Path
+
+ANSIBLE_SEV = {"blocker": "CRITICAL", "critical": "HIGH", "major": "MEDIUM", "minor": "LOW", "info": "INFO"}
+SEMGREP_SEV = {"ERROR": "HIGH", "WARNING": "MEDIUM", "INFO": "LOW"}
+PRODUCED_BY = {"gitleaks.json": "secrets", "semgrep.json": "sast", "trivy-sca.json": "sca",
+               "trivy-iac.json": "iac", "trivy-container.json": "container", "ansible-lint.json": "ansible"}
+TRIVY_SCAN = {"trivy-sca.json": "sca", "trivy-iac.json": "iac", "trivy-container.json": "container"}
+
+
+def load(path: Path):
+    with path.open(encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def sev(value: str | None) -> str:
+    v = (value or "UNKNOWN").upper()
+    return v if v in {"CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO", "UNKNOWN"} else "UNKNOWN"
+
+
+def collect(src: Path, dst: Path) -> list[dict]:
+    dst.mkdir(parents=True, exist_ok=True)
+    findings: list[dict] = []
+
+    merged = None
+    for name, scan in TRIVY_SCAN.items():
+        p = src / name
+        if not p.is_file():
+            continue
+        report = load(p)
+        for result in report.get("Results") or []:
+            target = result.get("Target")
+            for v in result.get("Vulnerabilities") or []:
+                findings.append({"scan": scan, "tool": "trivy", "id": v.get("VulnerabilityID"),
+                                 "severity": sev(v.get("Severity")), "title": v.get("Title") or v.get("VulnerabilityID"),
+                                 "path": target, "package": v.get("PkgName"),
+                                 "fixed": v.get("FixedVersion")})
+            for m in result.get("Misconfigurations") or []:
+                if m.get("Status", "FAIL") != "FAIL":
+                    continue
+                findings.append({"scan": scan, "tool": "trivy", "id": m.get("ID") or m.get("AVDID"),
+                                 "severity": sev(m.get("Severity")), "title": m.get("Title"),
+                                 "path": target, "line": (m.get("CauseMetadata") or {}).get("StartLine")})
+        if merged is None:
+            merged = report
+            merged["Results"] = list(report.get("Results") or [])
+        else:
+            merged["Results"].extend(report.get("Results") or [])
+    if merged is not None:
+        merged["ArtifactName"] = "censcan-merged"
+        (dst / "trivy.json").write_text(json.dumps(merged), encoding="utf-8")
+
+    p = src / "semgrep.json"
+    if p.is_file():
+        shutil.copy(p, dst / "semgrep.json")
+        for r in load(p).get("results") or []:
+            extra = r.get("extra") or {}
+            findings.append({"scan": "sast", "tool": "semgrep", "id": r.get("check_id"),
+                             "severity": SEMGREP_SEV.get((extra.get("severity") or "").upper(), "UNKNOWN"),
+                             "title": (extra.get("message") or "")[:200], "path": r.get("path"),
+                             "line": (r.get("start") or {}).get("line")})
+
+    p = src / "gitleaks.json"
+    if p.is_file():
+        shutil.copy(p, dst / "gitleaks.json")
+        for r in load(p) or []:
+            findings.append({"scan": "secrets", "tool": "gitleaks", "id": r.get("RuleID"),
+                             "severity": "HIGH", "title": r.get("Description"), "path": r.get("File"),
+                             "line": r.get("StartLine")})
+
+    p = src / "ansible-lint.json"
+    if p.is_file():
+        shutil.copy(p, dst / "ansible-lint.json")
+        text = p.read_text(encoding="utf-8").strip()
+        for r in (json.loads(text) if text else []):
+            loc = r.get("location") or {}
+            line = ((loc.get("lines") or {}).get("begin")) or ((loc.get("positions") or {}).get("begin") or {}).get("line")
+            findings.append({"scan": "ansible", "tool": "ansible-lint", "id": r.get("check_name"),
+                             "severity": ANSIBLE_SEV.get((r.get("severity") or "").lower(), "UNKNOWN"),
+                             "title": r.get("description"), "path": loc.get("path"), "line": line})
+
+    (dst / "findings.json").write_text(json.dumps(findings, indent=1), encoding="utf-8")
+    present = sorted({scan for name, scan in PRODUCED_BY.items() if (src / name).is_file()})
+    (dst / "present.json").write_text(json.dumps(present), encoding="utf-8")
+    return findings
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("src")
+    ap.add_argument("dst")
+    a = ap.parse_args()
+    f = collect(Path(a.src), Path(a.dst))
+    print(f"collected {len(f)} findings into {a.dst}")
+
+
+if __name__ == "__main__":
+    main()

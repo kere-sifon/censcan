@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""Classify a repo and decide which scans apply.
+
+Looks at the files git tracks, merges the repo's optional .scan-profile.yml and
+the central policy.yml, and prints the plan as JSON. With --github-output it also
+writes the plan as step outputs for the scan matrix.
+"""
+from __future__ import annotations
+
+import argparse
+import fnmatch
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import yaml
+
+ALL_SCANS = ["secrets", "sast", "sca", "iac", "container", "ansible"]
+
+SOURCE_EXT = {
+    ".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".go", ".java", ".kt",
+    ".rb", ".php", ".cs", ".swift", ".rs", ".c", ".cc", ".cpp", ".h", ".scala", ".sh",
+}
+SCA_FILES = {
+    "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "pipfile.lock", "poetry.lock",
+    "uv.lock", "go.sum", "cargo.lock", "gemfile.lock", "composer.lock", "pom.xml",
+    "build.gradle", "build.gradle.kts", "gradle.lockfile", "packages.lock.json",
+    "package.resolved", "pubspec.lock", "mix.lock",
+}
+SCA_PATTERNS = ["requirements*.txt", "*.csproj"]
+IAC_PATTERNS = ["*.tf", "*.tofu", "dockerfile", "dockerfile.*", "*.dockerfile", "containerfile",
+                "chart.yaml", "kustomization.yaml", "kustomization.yml", "*.bicep"]
+K8S_RE = re.compile(r"^apiVersion:\s*\S+.*^kind:\s*\S+", re.M | re.S)
+CFN_RE = re.compile(r"AWSTemplateFormatVersion")
+YAML_SNIFF_LIMIT = 256 * 1024
+
+
+def tracked_files(root: Path) -> list[str]:
+    try:
+        out = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], check=True,
+                             capture_output=True).stdout.decode()
+        return [f for f in out.split("\0") if f]
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return [str(p.relative_to(root)) for p in root.rglob("*") if p.is_file() and ".git" not in p.parts]
+
+
+def load_yaml(path: Path) -> dict:
+    if not path.is_file():
+        return {}
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    if not isinstance(data, dict):
+        raise SystemExit(f"{path} must be a YAML mapping")
+    return data
+
+
+def excluded(path: str, prefixes: list[str]) -> bool:
+    return any(path.startswith(p) or f"/{p}" in f"/{path}" for p in prefixes)
+
+
+def sniff_yaml(root: Path, rel: str) -> str:
+    p = root / rel
+    try:
+        if p.stat().st_size > YAML_SNIFF_LIMIT:
+            return ""
+        return p.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return ""
+
+
+def is_playbook(text: str) -> bool:
+    try:
+        doc = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return False
+    return isinstance(doc, list) and any(isinstance(i, dict) and "hosts" in i for i in doc)
+
+
+def classify(root: Path, files: list[str]) -> tuple[set[str], dict[str, list[str]], bool]:
+    found: set[str] = {"secrets"}
+    why: dict[str, list[str]] = {"secrets": ["always on"]}
+    has_dockerfile = False
+
+    def hit(scan: str, path: str) -> None:
+        found.add(scan)
+        reasons = why.setdefault(scan, [])
+        if len(reasons) < 3:
+            reasons.append(path)
+
+    for rel in files:
+        name = os.path.basename(rel).lower()
+        ext = os.path.splitext(name)[1]
+        if ext in SOURCE_EXT:
+            hit("sast", rel)
+        if name in SCA_FILES or any(fnmatch.fnmatch(name, p) for p in SCA_PATTERNS):
+            hit("sca", rel)
+        if any(fnmatch.fnmatch(name, p) for p in IAC_PATTERNS):
+            hit("iac", rel)
+            if name.startswith(("dockerfile", "containerfile")) or name.endswith(".dockerfile"):
+                has_dockerfile = True
+        if name == "ansible.cfg" or re.search(r"(^|/)roles/[^/]+/tasks/[^/]+\.ya?ml$", rel):
+            hit("ansible", rel)
+        if ext in (".yaml", ".yml", ".json") and not name.startswith(".scan-profile"):
+            text = sniff_yaml(root, rel)
+            if ext != ".json" and K8S_RE.search(text):
+                hit("iac", rel)
+            elif CFN_RE.search(text):
+                hit("iac", rel)
+            elif ext != ".json" and "hosts:" in text and is_playbook(text):
+                hit("ansible", rel)
+    return found, why, has_dockerfile
+
+
+def plan(root: Path, policy: dict, repo: str, image_input: str = "") -> dict:
+    profile = load_yaml(root / ".scan-profile.yml") or load_yaml(root / ".scan-profile.yaml")
+    excludes = list(policy.get("exclude_paths") or []) + list(profile.get("paths_ignore") or [])
+    files = [f for f in tracked_files(root) if not excluded(f, excludes)]
+    found, why, has_dockerfile = classify(root, files)
+    notes: list[str] = []
+
+    image = image_input or profile.get("image") or ""
+    if image:
+        found.add("container")
+        why["container"] = [f"image {image}"]
+    elif has_dockerfile:
+        notes.append("Dockerfile found but no image ref: image scan skipped (the Dockerfile itself is checked by iac). "
+                     "Set `image:` in .scan-profile.yml or pass the image-ref input.")
+
+    for s in profile.get("add") or []:
+        if s not in ALL_SCANS:
+            raise SystemExit(f".scan-profile.yml: unknown scan type in add: {s}")
+        if s == "container" and not image:
+            notes.append("add: container ignored, no image ref set.")
+            continue
+        found.add(s)
+        why.setdefault(s, []).append("added by .scan-profile.yml")
+    for s in profile.get("skip") or []:
+        if s == "secrets":
+            notes.append("skip: secrets ignored, the secrets scan always runs.")
+            continue
+        if s in found:
+            found.discard(s)
+            notes.append(f"{s} skipped by .scan-profile.yml")
+
+    central = (policy.get("repos") or {}).get(repo, {}).get("mode")
+    mode = central or policy.get("default_mode", "enforce")
+    wanted = profile.get("mode")
+    if wanted and not central:
+        if wanted == "enforce":
+            mode = "enforce"
+        elif wanted != mode:
+            notes.append("mode: audit in .scan-profile.yml ignored; only policy.yml can relax a repo to audit.")
+    if mode not in ("audit", "enforce"):
+        raise SystemExit(f"invalid mode: {mode}")
+
+    scans = [s for s in ALL_SCANS if s in found]
+    return {
+        "repo": repo,
+        "scans": scans,
+        "mode": mode,
+        "image": image,
+        "reasons": {s: why.get(s, []) for s in scans},
+        "notes": notes,
+        "semgrep_config": profile.get("semgrep_config") or policy.get("semgrep_config", "p/default"),
+        "ignore_unfixed": bool(policy.get("ignore_unfixed", True)),
+        "exclude_paths": excludes,
+    }
+
+
+CONFIG_ENV = {  # config.yml key -> env var holding a visible org/repo variable that overrides it
+    "runner": "VAR_CENSCAN_RUNNER",
+    "s3_bucket": "VAR_SCAN_RESULTS_S3_BUCKET",
+    "s3_prefix": "VAR_SCAN_RESULTS_S3_PREFIX",
+    "aws_region": "VAR_SCAN_RESULTS_AWS_REGION",
+    "aws_role_arn": "VAR_CENSCAN_AWS_ROLE_ARN",
+    "ntfy_url": "VAR_NTFY_URL",
+    "trivy_db_repository": "VAR_TRIVY_DB_REPOSITORY",
+}
+
+
+def settings(config: dict, runner_input: str = "") -> dict:
+    out = {k: (os.environ.get(env) or str(config.get(k) or "")) for k, env in CONFIG_ENV.items()}
+    out["runner"] = runner_input or out["runner"] or "ubuntu-latest"
+    # Never run code from a fork PR on the home cluster: send it to a GitHub-hosted runner.
+    if os.environ.get("IS_FORK_PR") == "true":
+        out["runner"] = "ubuntu-latest"
+    out["aws_region"] = out["aws_region"] or "us-east-1"
+    return out
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--repo-root", default=".")
+    ap.add_argument("--policy", required=True)
+    ap.add_argument("--config", default="")
+    ap.add_argument("--runner", default="")
+    ap.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", "local/repo"))
+    ap.add_argument("--image", default="")
+    ap.add_argument("--github-output", action="store_true")
+    args = ap.parse_args()
+
+    result = plan(Path(args.repo_root), load_yaml(Path(args.policy)), args.repo, args.image)
+    result["settings"] = settings(load_yaml(Path(args.config)) if args.config else {}, args.runner)
+    print(json.dumps(result, indent=2))
+
+    if args.github_output:
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+            fh.write(f"scans={json.dumps(result['scans'])}\n")
+            fh.write(f"mode={result['mode']}\n")
+            fh.write(f"image={result['image']}\n")
+            fh.write(f"semgrep_config={result['semgrep_config']}\n")
+            fh.write(f"ignore_unfixed={str(result['ignore_unfixed']).lower()}\n")
+            fh.write(f"exclude_paths={','.join(result['exclude_paths'])}\n")
+            for k, v in result["settings"].items():
+                fh.write(f"{k}={v}\n")
+        summary = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary:
+            with open(summary, "a", encoding="utf-8") as fh:
+                fh.write(f"### censcan plan ({result['mode']} mode)\n\n| Scan | Why |\n|---|---|\n")
+                for s in result["scans"]:
+                    fh.write(f"| {s} | {', '.join(result['reasons'][s])} |\n")
+                for n in result["notes"]:
+                    fh.write(f"\n> {n}\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

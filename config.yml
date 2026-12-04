@@ -1,0 +1,20 @@
+# censcan settings every caller picks up at run time. Nothing here is secret, and keeping it
+# in this repo (not org variables) means private repos on GitHub Free get it too: Free plans
+# don't share org variables or secrets with private repos. An org/repo variable of the same
+# meaning, where visible, overrides the value here.
+
+# ARC runner scale set name (the runs-on label) for the scan and report jobs.
+# The small detect job runs on ubuntu-latest unless the CENSCAN_RUNNER variable is visible.
+runner: "homelab-k8s"                      # e.g. arc-runner-set
+
+# ci-triage hand-off. Must match the mcp-triage server's SCAN_RESULTS_S3_* settings.
+s3_bucket: ci-triage-scan-results
+s3_prefix: ""
+aws_region: us-east-1
+aws_role_arn: "arn:aws:iam::870899748481:role/censcan-scan-upload"                # terraform output role_arn (trust is limited to kere-sifon repos)
+
+# ntfy topic URL for alerts, e.g. https://ntfy.k8s.keresifon.com/censcan
+ntfy_url: https://ntfy.k8s.keresifon.com/censcan
+
+# Optional Nexus proxy of ghcr.io/aquasecurity/trivy-db
+trivy_db_repository: ""

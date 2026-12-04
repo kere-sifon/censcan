@@ -1,0 +1,31 @@
+# censcan central policy. Every repo that calls scan.yml is judged against this file.
+
+# enforce = fail the run (and every job that needs it) until the scan passes
+# audit   = report only; set per repo under repos: below, e.g. while tuning a noisy repo
+default_mode: enforce
+
+# Severities that block a run, per scan type (enforce mode only).
+gates:
+  secrets:   [CRITICAL, HIGH, MEDIUM, LOW, UNKNOWN]   # any leaked secret blocks
+  sast:      [CRITICAL, HIGH]
+  sca:       [CRITICAL]
+  iac:       [CRITICAL, HIGH]
+  container: [CRITICAL]
+  ansible:   [CRITICAL, HIGH]
+
+# ntfy push when a run has findings at these severities, in audit mode too.
+notify_on: [CRITICAL]
+
+# Scanner settings handed to every scan job.
+semgrep_config: p/default
+ignore_unfixed: true          # SCA/container: skip CVEs with no fixed version yet
+exclude_paths: [node_modules/, vendor/, .terraform/, dist/, build/, .venv/, venv/]
+
+# Per-repo overrides. Only this file can put a repo in audit mode;
+# a repo's own .scan-profile.yml can't switch itself to report-only.
+repos:
+  kere-sifon/homelab-k8s:
+    mode: audit   # Dec 2026: 12 high IaC findings (pod security contexts) to work through, then remove
+
+# Repos the enroll job never opens a PR on.
+enroll_skip: []

@@ -1,0 +1,20 @@
+# Optional .scan-profile.yml at a repo's root. Everything here is optional;
+# without it censcan decides from the repo's files alone.
+
+# Force a scan the detector would miss, or drop one that doesn't fit.
+# (secrets always runs and can't be skipped)
+add: []          # e.g. [ansible]
+skip: []         # e.g. [sast]
+
+# Image this repo builds and pushes. Turns on the container scan.
+# image: nexus-lan.keresifon.com:8082/kere-sifon/finance-agent:latest
+
+# Repos run in enforce mode by default. This can only tighten (enforce);
+# relaxing a repo to audit is done centrally in censcan's policy.yml.
+# mode: enforce
+
+# Extra paths to leave out of every scan (on top of policy.yml exclude_paths).
+paths_ignore: []  # e.g. [legacy/, fixtures/]
+
+# Override the Semgrep ruleset for this repo.
+# semgrep_config: p/python

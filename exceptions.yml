@@ -1,0 +1,11 @@
+# Accepted findings. Each entry needs id, reason, owner and expires (YYYY-MM-DD).
+# repo and path are globs (default "*"). An expired entry stops matching and is
+# reported as a blocking "expired exception" in enforce mode, so the list can't
+# quietly turn into a permanent bypass.
+exceptions: []
+#  - id: CVE-2026-12345
+#    repo: kere-sifon/finance-agent
+#    path: package-lock.json
+#    reason: Dev dependency only, not shipped
+#    owner: kere
+#    expires: 2027-01-31

@@ -1,0 +1,46 @@
+# Example: a repo's own build/deploy workflow with censcan as the first gate.
+# If the scan fails, every job that needs it is skipped, so nothing builds or ships
+# until the findings are fixed or excepted. Use this instead of security-scan.yml
+# in repos that have their own pipeline (the enroll job counts either as enrolled).
+name: build-and-deploy
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write   # censcan's S3 upload to ci-triage
+
+concurrency:
+  group: pipeline-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  censcan:
+    uses: kere-sifon/censcan/.github/workflows/scan.yml@main
+    secrets: inherit
+    # The container scan needs an image that already exists in a registry. To gate on
+    # the image this pipeline builds, add a second job after build:
+    #   image-scan:
+    #     needs: build
+    #     uses: kere-sifon/censcan/.github/workflows/scan.yml@main
+    #     secrets: inherit
+    #     with: { image-ref: "nexus-lan.keresifon.com:8082/kere-sifon/<app>:${{ github.sha }}" }
+    # and make deploy need image-scan too.
+
+  build:
+    needs: censcan
+    runs-on: ${{ vars.CENSCAN_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: echo "build here"
+
+  deploy:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ${{ vars.CENSCAN_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - run: echo "deploy here"

@@ -34,19 +34,27 @@ while read -r repo branch; do
 
   # Enrolled already if any workflow calls censcan's scan.yml (standalone caller or pipeline gate).
   gated=""
-  for wf in $(gh api "repos/$repo/contents/.github/workflows?ref=$branch" --jq '.[] | select(.type=="file") | .path' 2>/dev/null || true); do
+  # gh api prints GitHub's error body on stdout for a 404, so only trust output when it succeeded.
+  wfs=""
+  if out="$(gh api "repos/$repo/contents/.github/workflows?ref=$branch" --jq '.[] | select(.type=="file") | .path' 2>/dev/null)"; then
+    wfs="$out"
+  fi
+  for wf in $wfs; do
     [ "$wf" = "$TARGET" ] && continue
-    if gh api -H "Accept: application/vnd.github.raw" "repos/$repo/contents/$wf?ref=$branch" 2>/dev/null \
-         | grep -q "$ORG/censcan/.github/workflows/scan.yml@"; then gated="$wf"; break; fi
+    if body="$(gh api -H "Accept: application/vnd.github.raw" "repos/$repo/contents/$wf?ref=$branch" 2>/dev/null)" \
+         && grep -q "$ORG/censcan/.github/workflows/scan.yml@" <<< "$body"; then gated="$wf"; break; fi
   done
   if [ -n "$gated" ]; then echo "| $repo | enrolled (pipeline gate in $gated) |" >> "$SUMMARY"; continue; fi
 
-  current="$(gh api "repos/$repo/contents/$TARGET?ref=$branch" --jq .content 2>/dev/null | tr -d '\n' || true)"
+  current=""
+  if out="$(gh api "repos/$repo/contents/$TARGET?ref=$branch" --jq .content 2>/dev/null)"; then
+    current="$(tr -d '\n' <<< "$out")"
+  fi
   if [ -n "$current" ]; then
     if [ "$current" = "$CONTENT_B64" ]; then status="enrolled"; else status="enrolled (differs from template)"; fi
     echo "| $repo | $status |" >> "$SUMMARY"; continue
   fi
-  if [ -n "$(gh pr list -R "$repo" --head "$BRANCH" --state open --json number --jq '.[].number')" ]; then
+  if [ -n "$(gh pr list -R "$repo" --head "$BRANCH" --state open --json number --jq '.[].number' 2>/dev/null || true)" ]; then
     echo "| $repo | PR already open |" >> "$SUMMARY"; continue
   fi
   if [ "$APPLY" != "--apply" ]; then echo "| $repo | would open PR (dry run) |" >> "$SUMMARY"; continue; fi

@@ -19,6 +19,14 @@ on:
         description: Branch, tag or SHA of kere-sifon/censcan to take scripts and policy from.
         type: string
         default: main
+    secrets:
+      # All optional. Callers pass only what they need (never `secrets: inherit`).
+      NTFY_TOKEN:
+        required: false
+      CENSCAN_REGISTRY_USER:
+        required: false
+      CENSCAN_REGISTRY_TOKEN:
+        required: false
     outputs:
       blocking:
         description: true when the gate failed the run
@@ -168,13 +176,16 @@ jobs:
             --mode "$MODE" --expected "$EXPECTED" --present "$(cat results/present.json)" \
             --out results/verdict.json
       - name: AWS credentials (ci-triage bucket)
+        id: aws
         if: needs.detect.outputs.s3_bucket != '' && needs.detect.outputs.aws_role_arn != ''
+        continue-on-error: true   # the ci-triage hand-off never decides pass/fail; the gate does
         uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ needs.detect.outputs.aws_role_arn }}
           aws-region: ${{ needs.detect.outputs.aws_region }}
       - name: Upload to ci-triage
-        if: needs.detect.outputs.s3_bucket != '' && needs.detect.outputs.aws_role_arn != ''
+        if: steps.aws.outcome == 'success'
+        continue-on-error: true
         env:
           BUCKET: ${{ needs.detect.outputs.s3_bucket }}
           PREFIX: ${{ needs.detect.outputs.s3_prefix }}
@@ -182,6 +193,9 @@ jobs:
         run: |
           python "$CENSCAN_DIR/scripts/upload_s3.py" --dir results --bucket "$BUCKET" \
             --prefix "$PREFIX" --repo "$GITHUB_REPOSITORY" --sha "$SHA"
+      - name: Warn if ci-triage hand-off failed
+        if: steps.aws.outcome == 'failure'
+        run: echo "::warning::Could not assume the censcan AWS role; results were not sent to ci-triage (see the AWS credentials step)."
       - name: Notify ntfy
         if: steps.gate.outputs.notify == 'true' && needs.detect.outputs.ntfy_url != ''
         env:

@@ -64,7 +64,9 @@ def judge(findings: list[dict], policy: dict, exceptions: list[dict], repo: str,
 
     missing_scans = sorted(set(expected_scans) - set(present_scans))
     counts = Counter(f["severity"] for f in blocking + other + expired)
-    should_fail = mode == "enforce" and bool(blocking or expired or missing_scans)
+    # A missing scan blocks only if that scan can block; report-only scans (empty gate) just warn.
+    missing_blocking = [s for s in missing_scans if gates.get(s)]
+    should_fail = mode == "enforce" and bool(blocking or expired or missing_blocking)
     notify = bool(should_fail or any(f["severity"] in notify_on for f in blocking + other + expired))
     parts = [f"{counts[s]} {s.lower()}" for s in ORDER if counts.get(s)]
     headline = f"{repo}: " + (", ".join(parts) if parts else "no open findings")

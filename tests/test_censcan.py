@@ -248,3 +248,12 @@ def test_sonar_quality(tmp_path):
     assert v2["fail"]                                      # blocking when the gate is turned on
     (src / "sonar.json").write_text(json.dumps({"status": "SKIPPED", "reason": "push to develop"}))
     assert collect.collect(src, dst) == [] and json.loads((dst / "present.json").read_text()) == ["quality"]
+
+
+def test_missing_report_only_scan_does_not_block():
+    import datetime as dt
+    pol = {"default_mode": "enforce", "gates": {"sast": ["HIGH"], "quality": []}}
+    v = gate.judge([], pol, [], "o/r", "enforce", dt.date.today(), ["sast", "quality"], ["sast"])
+    assert not v["fail"] and v["missing_scans"] == ["quality"]
+    v = gate.judge([], pol, [], "o/r", "enforce", dt.date.today(), ["sast", "quality"], ["quality"])
+    assert v["fail"]

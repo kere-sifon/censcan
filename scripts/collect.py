@@ -31,6 +31,36 @@ SONAR_LEGACY_SEV = {"BLOCKER": "CRITICAL", "CRITICAL": "HIGH", "MAJOR": "MEDIUM"
 SEV_RANK = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO", "UNKNOWN"]
 
 
+# Which issues sit behind a failed gate condition, by metric name (with or without the new_ prefix).
+METRIC_QUALITY = {"security_rating": "SECURITY", "reliability_rating": "RELIABILITY", "sqale_rating": "MAINTAINABILITY",
+                  "maintainability_rating": "MAINTAINABILITY", "vulnerabilities": "SECURITY", "bugs": "RELIABILITY",
+                  "code_smells": "MAINTAINABILITY"}
+RATING = {"1": "A", "2": "B", "3": "C", "4": "D", "5": "E"}
+
+
+def gate_condition(c: dict, sq: dict) -> str:
+    """One failed gate condition, in words, with the issues that caused it where Sonar can tell us."""
+    metric = c.get("metric") or ""
+    base = metric.removeprefix("new_")
+    actual, limit = str(c.get("actual")), str(c.get("threshold"))
+    if base.endswith("_rating"):
+        actual, limit = RATING.get(actual.split(".")[0], actual), RATING.get(limit.split(".")[0], limit)
+    text = f"{metric} {actual} (limit {limit})"
+    if base == "security_hotspots_reviewed":
+        spots = sq.get("hotspots") or []
+        causes = [f"{h.get('rule')} at {h.get('file')}:{h.get('line')}" for h in spots]
+    elif base in METRIC_QUALITY:
+        quality = METRIC_QUALITY[base]
+        hits = [i for i in sq.get("issues") or [] if any(m.get("quality") == quality for m in i.get("impacts") or [])]
+        hits.sort(key=lambda i: SEV_RANK.index(sonar_issue_sev(i)))
+        causes = [f"{i.get('rule')} at {i.get('file')}:{i.get('line')}" for i in hits]
+    else:
+        causes = []
+    if causes:
+        text += ". Caused by: " + ", ".join(causes[:3]) + (f" (+{len(causes) - 3} more)" if len(causes) > 3 else "")
+    return text
+
+
 def sonar_issue_sev(issue: dict) -> str:
     sevs = [SONAR_IMPACT_SEV.get((m.get("severity") or "").upper()) for m in issue.get("impacts") or []]
     sevs = [s for s in sevs if s] or [SONAR_LEGACY_SEV.get((issue.get("severity") or "").upper(), "UNKNOWN")]
@@ -133,7 +163,7 @@ def collect(src: Path, dst: Path) -> list[dict]:
         status = sq.get("status")
         if status == "ERROR":
             failed = [c for c in sq.get("conditions", []) if c.get("status") == "ERROR"]
-            why = ", ".join(f"{c['metric']} {c.get('actual')} (limit {c.get('threshold')})" for c in failed) or "see dashboard"
+            why = "; ".join(gate_condition(c, sq) for c in failed) or "see dashboard"
             findings.append({"scan": "quality", "tool": "sonarqube", "id": "sonar-quality-gate", "severity": "HIGH",
                              "title": f"SonarQube quality gate failed: {why}", "path": sq.get("url")})
         elif status == "NOT_CONFIGURED":

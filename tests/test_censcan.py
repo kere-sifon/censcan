@@ -241,7 +241,7 @@ def test_sonar_quality(tmp_path):
         "conditions": [{"metric": "new_reliability_rating", "status": "ERROR", "actual": "3", "threshold": "1"},
                        {"metric": "new_duplicated_lines_density", "status": "OK"}]}))
     f = collect.collect(src, dst)
-    assert f[0]["id"] == "sonar-quality-gate" and "new_reliability_rating 3" in f[0]["title"]
+    assert f[0]["id"] == "sonar-quality-gate" and "new_reliability_rating C (limit A)" in f[0]["title"]
     v = gate.judge(f, policy, [], "o/app", "enforce", dt.date(2026, 12, 4), ["quality"], ["quality"])
     assert not v["fail"]                                   # report-only
     v2 = gate.judge(f, {"gates": {"quality": ["HIGH"]}}, [], "o/app", "enforce", dt.date(2026, 12, 4), ["quality"], ["quality"])
@@ -279,3 +279,21 @@ def test_sonar_issues_become_findings(tmp_path):
     assert by_id["hotspot:typescript:S5332"]["severity"] == "LOW"
     v = gate.judge(f, {"gates": {"quality": []}}, [], "o/app", "enforce", dt.date(2026, 12, 5), ["quality"], ["quality"])
     assert not v["fail"] and len(v["other"]) == 4                      # still report-only
+
+
+def test_sonar_gate_names_causes_and_security_sorts_first(tmp_path):
+    src, dst = tmp_path / "raw", tmp_path / "out"
+    src.mkdir()
+    issues = [{"rule": f"typescript:S7773", "impacts": [{"quality": "MAINTAINABILITY", "severity": "MEDIUM"}],
+               "file": "a.ts", "line": n, "message": "Prefer Number.parseInt"} for n in range(60)]
+    issues.append({"rule": "typescript:S5852", "impacts": [{"quality": "SECURITY", "severity": "MEDIUM"}],
+                   "file": "lib/re.ts", "line": 42, "message": "Make sure the regex used here cannot lead to ReDoS"})
+    (src / "sonar.json").write_text(json.dumps({"status": "ERROR", "url": "https://sonarcloud.io/x", "issues": issues,
+        "conditions": [{"metric": "new_security_rating", "status": "ERROR", "actual": "3", "threshold": "1"}]}))
+    f = collect.collect(src, dst)
+    g = next(x for x in f if x["id"] == "sonar-quality-gate")
+    assert "new_security_rating C (limit A). Caused by: typescript:S5852 at lib/re.ts:42" in g["title"]
+    v = gate.judge(f, {"gates": {"quality": []}}, [], "o/app", "enforce", dt.date(2026, 12, 5), ["quality"], ["quality"])
+    md = gate.summary_md(v)
+    assert "lib/re.ts:42" in md                            # security row survives the 50-row cut
+    assert md.index("sonar-quality-gate") < md.index("lib/re.ts:42") < md.index("typescript:S7773")

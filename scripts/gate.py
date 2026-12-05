@@ -94,6 +94,14 @@ def policy_findings(others: list[dict], policy: dict) -> list[dict]:
     return out
 
 
+def row_rank(f: dict) -> tuple:
+    """Severity first; within a severity, Sonar code-quality rows go after everything security-related."""
+    title = (f.get("title") or "").upper()
+    quality_only = f.get("scan") == "quality" and f.get("id") != "sonar-quality-gate" \
+        and "SECURITY" not in title[:40] and not str(f.get("id", "")).startswith("hotspot:")
+    return (ORDER.index(f["severity"]), quality_only)
+
+
 def summary_md(v: dict) -> str:
     icon = "❌" if v["fail"] else ("⚠️" if v["blocking"] or v["expired_exceptions"] else "✅")
     lines = [f"## {icon} censcan: {v['headline']}", "",
@@ -106,9 +114,10 @@ def summary_md(v: dict) -> str:
             return []
         out = [f"### {title} ({len(rows)})", "", "| Sev | Scan | ID | Where | " + (extra or "Title") + " |",
                "|---|---|---|---|---|"]
-        for f in sorted(rows, key=lambda r: ORDER.index(r["severity"]))[:50]:
+        for f in sorted(rows, key=row_rank)[:50]:
             where = f"{f.get('path') or ''}" + (f":{f['line']}" if f.get("line") else "")
-            last = f.get("exception") if extra else (f.get("title") or "")[:90]
+            limit = 400 if f.get("id") == "sonar-quality-gate" else 90
+            last = f.get("exception") if extra else (f.get("title") or "")[:limit]
             out.append(f"| {f['severity']} | {f['scan']} | `{f.get('id')}` | {where} | {last} |")
         if len(rows) > 50:
             out.append(f"| | | | | …and {len(rows) - 50} more in verdict.json |")

@@ -5,12 +5,15 @@ everything else (which scans run, the scanner versions, the gates, the exception
 
 ```
 repo push / PR
-   │  .github/workflows/security-scan.yml  (thin caller, added by the enroll job)
+   │  deploy.yml with a censcan job first (repos that deploy, templates/pipeline-gate.yml)
+   │  or security-scan.yml (repos that don't, added by the enroll job)
    ▼
 censcan scan.yml  (runs on the ARC scale set in the home k8s cluster)
    ├─ detect   reads the repo's files + .scan-profile.yml + policy.yml → scan plan
    ├─ scan     one parallel job per scan type in the plan
    └─ report   merge → gate → S3 (ci-triage) → ntfy → pass/fail
+                                                           │
+                                       deploy job `needs:` censcan, so it only runs on a pass
                               │
                               ▼
           s3://<bucket>/<prefix/>kere-sifon__<repo>/<sha>/trivy.json, semgrep.json, …
@@ -57,9 +60,10 @@ A Dockerfile that can't be built without build args or secrets gives a non-block
 ## ci-triage hand-off
 
 Results land in the same bucket and layout `mcp-triage` reads (`scan_reader.py`):
-all Trivy runs merged into one `trivy.json`, plus `semgrep.json`. `gitleaks.json`,
-`ansible-lint.json` and `verdict.json` are stored alongside for later use; ci-triage ignores
-them today. `SCAN_RESULTS_S3_PREFIX` must match on both sides.
+all Trivy runs (sca, iac, image, container) merged into one `trivy.json`, plus `semgrep.json`.
+`gitleaks.json`, `ansible-lint.json`, `zap.json` and `verdict.json` are stored alongside;
+ci-triage ignores them today. `SCAN_RESULTS_S3_PREFIX` must match on both sides.
+The ci-triage MCP tools then work on any scanned repo with `sha="latest"`.
 
 ## Setup (once)
 
@@ -72,20 +76,35 @@ role is assumed via OIDC, and its trust policy only accepts kere-sifon repos.
    `aws_region` (same as the ci-triage MCP server), `aws_role_arn` (terraform output), `ntfy_url`.
 3. **Push** this folder as public `kere-sifon/censcan` (callers check out its scripts without a token,
    and personal-account repos can only call a public reusable workflow).
-4. **GitHub App for enroll** (org-owned, installed on all kere-sifon repos): Contents, Pull requests
-   and Workflows read/write. Save its Client ID as the censcan **repo** variable `CENSCAN_APP_CLIENT_ID` and its
-   private key as the **repo** secret `CENSCAN_APP_PRIVATE_KEY`.
+4. **GitHub App for enroll and the history scan** (org-owned, installed on all kere-sifon repos):
+   Contents, Pull requests and Workflows read/write. Save its Client ID as the censcan **repo**
+   variable `CENSCAN_APP_CLIENT_ID` and its private key as the **repo** secret `CENSCAN_APP_PRIVATE_KEY`.
+   Also set the repo variable `CENSCAN_RUNNER=homelab-k8s` so those jobs run in the cluster and can reach ntfy.
 5. **Check it:** censcan's own push runs `security-scan` against itself. Then run **censcan-enroll**
    by hand with `apply` unchecked and read the dry-run table, then once with `apply` ticked.
 
-Optional repo-level secrets on a repo that needs them: `NTFY_TOKEN` (if the ntfy topic needs
-auth), `CENSCAN_REGISTRY_USER` / `CENSCAN_REGISTRY_TOKEN` (private image pulls).
+**ntfy:** the topic is write-protected. Scans on the homelab runners use the `NTFY_TOKEN` env var
+the ARC runner pods get from the `censcan-ntfy` secret in `arc-runners`, so repos need nothing.
+A repo can still pass its own `NTFY_TOKEN` secret explicitly (never `secrets: inherit`).
+`CENSCAN_REGISTRY_USER` / `CENSCAN_REGISTRY_TOKEN` are optional, for private image pulls.
+
+**Runners:** scan jobs run on the ARC scale set from `config.yml`; the tiny detect job and any
+PR from a fork run on GitHub-hosted runners, so outside code never runs in the home cluster.
+The `image` and `dast` scans need Docker on the runner (the homelab runners have it).
 
 ## Gating deploys
 
 Every repo that deploys calls censcan as the first job of its deploy workflow, and the deploy job
 `needs:` it (`templates/pipeline-gate.yml`). The deploy only runs after a clean scan: no blocking
-findings under `policy.yml`. Repos without a deploy use the standalone caller (`templates/security-scan.yml`).
+findings under `policy.yml`. Repos without a deploy use the standalone caller (`templates/security-scan.yml`),
+which scans PRs and pushes to `main`, `master`, `develop` and `dev`.
+
+To also stop merges, make `censcan / report` a required status check on the branch (or the
+`censcan / ...` check name your deploy workflow shows). Do this when you remove a repo's old CI
+workflows, or PRs will wait forever for checks that no longer exist.
+
+Deploys that happen outside GitHub Actions (e.g. Vercel building `main`) can't `needs:` censcan;
+gate them by only letting `main` change through PRs that require the censcan check.
 
 ## Repo rules (scan "policy")
 
@@ -94,27 +113,38 @@ findings under `policy.yml`. Repos without a deploy use the standalone caller (`
 - **Every deploy waits for censcan.** A workflow job that deploys (`deploy_patterns`) without depending
   on a censcan scan job, directly or via other jobs, raises `ungated-deploy` (`ungated_deploys`).
 
-Both block in enforce mode, and both show in the weekly enroll table.
+Both block in enforce mode (`block` / `warn` / `off` in `policy.yml`), and both show in the weekly
+enroll table, which has a column for each next to every repo's enrollment status.
+
+Deploy roles: the repos' `deploy/ci/rbac.yaml` only allow update/patch on their own Service and
+HTTPRoute by name, which Trivy's KSV-0056 still flags; each has a dated exception in `exceptions.yml`.
 
 ## Automation
 
 - **New repos:** the weekly enroll job opens a PR adding the caller. Merge it and scanning starts.
 - **Tool and policy changes** take effect everywhere on the next run, since callers track `@main`.
   Pin a caller to a tag (`scan.yml@v1` plus `censcan-ref: v1`) for a repo that needs stability.
-- **Scanner versions** are pinned in `scripts/run-scan.sh` and checked against release checksums;
-  third-party actions are pinned to commit SHAs.
+- **Scanner versions** are pinned in `scripts/install-tools.sh` (Trivy, gitleaks, Semgrep, ansible-lint,
+  the ZAP image) and checked against release checksums; third-party actions are pinned to commit SHAs.
+- **History:** `censcan-history-scan` runs Sundays across every repo; results in its run summary and ntfy.
 
 ## Limits
 
 - GitHub only lets you *require* a workflow org-wide on Enterprise plans. Here, blocking comes
   from the run failing, from `needs:` in the repo's pipeline, and from required status checks
   (on GitHub Free those work for public repos only).
-- `secrets` scans the checked-out tree, not git history.
+- Push scans check the current files for secrets; git history is covered weekly by the history scan,
+  which reports but can't block (the fix is rotating the secret).
+- Scanning switched on in GitHub settings (CodeQL default setup, Dependabot alerts) isn't visible in
+  files, so the `other-scanner` rule can't see it; turn those off under the org's Code security settings.
+- The `ungated-deploy` rule only reads GitHub Actions workflows, not external deployers like Vercel.
+- The `image` scan builds images without the build args or secrets a deploy passes; Dockerfiles that
+  need them to build show as `image-build-failed`.
 - Repos under the personal `keresifon` account aren't covered by enroll; copy the caller in by hand.
 
 ## Local use
 
 ```bash
 pip install -r requirements.txt pytest && python -m pytest -q tests
-python scripts/detect.py --repo-root ~/homelab-k8s --policy policy.yml --repo kere-sifon/homelab-k8s
+python scripts/detect.py --repo-root ~/homelab-k8s --policy policy.yml --config config.yml --repo kere-sifon/homelab-k8s
 ```

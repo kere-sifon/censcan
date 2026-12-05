@@ -19,8 +19,11 @@ from pathlib import Path
 ANSIBLE_SEV = {"blocker": "CRITICAL", "critical": "HIGH", "major": "MEDIUM", "minor": "LOW", "info": "INFO"}
 SEMGREP_SEV = {"ERROR": "HIGH", "WARNING": "MEDIUM", "INFO": "LOW"}
 PRODUCED_BY = {"gitleaks.json": "secrets", "semgrep.json": "sast", "trivy-sca.json": "sca",
-               "trivy-iac.json": "iac", "trivy-container.json": "container", "ansible-lint.json": "ansible"}
-TRIVY_SCAN = {"trivy-sca.json": "sca", "trivy-iac.json": "iac", "trivy-container.json": "container"}
+               "trivy-iac.json": "iac", "trivy-container.json": "container", "ansible-lint.json": "ansible",
+               "trivy-image-*.json": "image", "image-build-failed.jsonl": "image", "zap.json": "dast"}
+TRIVY_SCAN = {"trivy-sca.json": "sca", "trivy-iac.json": "iac", "trivy-container.json": "container",
+              "trivy-image-*.json": "image"}
+ZAP_SEV = {"3": "HIGH", "2": "MEDIUM", "1": "LOW", "0": "INFO"}
 
 
 def load(path: Path):
@@ -38,10 +41,8 @@ def collect(src: Path, dst: Path) -> list[dict]:
     findings: list[dict] = []
 
     merged = None
-    for name, scan in TRIVY_SCAN.items():
-        p = src / name
-        if not p.is_file():
-            continue
+    trivy_files = [(p, scan) for pattern, scan in TRIVY_SCAN.items() for p in sorted(src.glob(pattern))]
+    for p, scan in trivy_files:
         report = load(p)
         for result in report.get("Results") or []:
             target = result.get("Target")
@@ -94,8 +95,28 @@ def collect(src: Path, dst: Path) -> list[dict]:
                              "severity": ANSIBLE_SEV.get((r.get("severity") or "").lower(), "UNKNOWN"),
                              "title": r.get("description"), "path": loc.get("path"), "line": line})
 
+    p = src / "image-build-failed.jsonl"
+    if p.is_file():
+        for line in p.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                df = json.loads(line)["dockerfile"]
+                findings.append({"scan": "image", "tool": "docker", "id": "image-build-failed", "severity": "MEDIUM",
+                                 "title": "Image couldn't be built for scanning (needs build args or secrets?); "
+                                          "set image_scan: false or fix the build", "path": df})
+
+    p = src / "zap.json"
+    if p.is_file():
+        shutil.copy(p, dst / "zap.json")
+        for site in load(p).get("site") or []:
+            for a in site.get("alerts") or []:
+                inst = (a.get("instances") or [{}])[0]
+                findings.append({"scan": "dast", "tool": "zap", "id": f"zap-{a.get('pluginid')}",
+                                 "severity": ZAP_SEV.get(str(a.get("riskcode")), "UNKNOWN"),
+                                 "title": a.get("name") or a.get("alert"), "path": inst.get("uri") or site.get("@name"),
+                                 "count": a.get("count")})
+
     (dst / "findings.json").write_text(json.dumps(findings, indent=1), encoding="utf-8")
-    present = sorted({scan for name, scan in PRODUCED_BY.items() if (src / name).is_file()})
+    present = sorted({scan for pattern, scan in PRODUCED_BY.items() if any(src.glob(pattern))})
     (dst / "present.json").write_text(json.dumps(present), encoding="utf-8")
     return findings
 

@@ -6,8 +6,15 @@
 add: []          # e.g. [ansible]
 skip: []         # e.g. [sast]
 
-# Image this repo builds and pushes. Turns on the container scan.
+# Images: censcan builds the root Dockerfile and scans the result (scan "image") automatically.
+# List them here if they're elsewhere or there are several; set image_scan: false to skip.
+# dockerfiles: [Dockerfile, form-api/Dockerfile]
+# image_scan: false
+# Or scan an image already in a registry (scan "container"):
 # image: nexus-lan.keresifon.com:8082/kere-sifon/finance-agent:latest
+
+# DAST: OWASP ZAP baseline (passive) against a running URL the runner can reach.
+# dast_target: https://receipt.k8s.keresifon.com
 
 # Repos run in enforce mode by default. This can only tighten (enforce);
 # relaxing a repo to audit is done centrally in censcan's policy.yml.
@@ -16,5 +23,7 @@ skip: []         # e.g. [sast]
 # Extra paths to leave out of every scan (on top of policy.yml exclude_paths).
 paths_ignore: []  # e.g. [legacy/, fixtures/]
 
-# Override the Semgrep ruleset for this repo.
+# Semgrep: rulesets are picked from the repo's languages and dependencies (policy.yml).
+# Add packs with semgrep_extra, or replace everything with semgrep_config.
+# semgrep_extra: [p/jwt]
 # semgrep_config: p/python

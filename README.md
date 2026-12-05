@@ -23,15 +23,22 @@ censcan scan.yml  (runs on the ARC scale set in the home k8s cluster)
 
 | Repo contains | Scan | Tool |
 |---|---|---|
-| anything | `secrets` (always, can't be skipped) | Gitleaks, values redacted |
-| source code (py, ts, js, go, java, sh, …) | `sast` | Semgrep (`p/default`) |
-| lockfiles / manifests (requirements*.txt, package-lock.json, go.sum, pom.xml, …) | `sca` | Trivy fs |
+| anything (always, can't be skipped) | `secrets` | gitleaks (current files), values redacted |
+| source code | `sast` | Semgrep: `p/default` + `p/owasp-top-ten`, plus packs per language/dependency (`semgrep_*` in `policy.yml`) |
+| lockfiles / manifests | `sca` | Trivy fs |
 | Terraform, Dockerfile, k8s manifests, Helm, Kustomize, CloudFormation, Bicep | `iac` | Trivy config |
-| an image ref (`image:` in `.scan-profile.yml` or the `image-ref` input) | `container` | Trivy image |
-| ansible.cfg, roles/*/tasks, playbooks | `ansible` | ansible-lint |
+| a root `Dockerfile` (or `dockerfiles:` in `.scan-profile.yml`) | `image` | builds it in the scan job (never pushed), Trivy image |
+| an image ref (`image:` or the `image-ref` input) | `container` | Trivy image from the registry |
+| `dast_target:` in `.scan-profile.yml` or the `dast-target` input | `dast` | OWASP ZAP baseline (passive) |
+| ansible.cfg, roles, playbooks | `ansible` | ansible-lint |
+
+Weekly, `censcan-history-scan` checks **every commit on every branch** of every repo for secrets
+(gitleaks git mode). Report-only, with ntfy: the fix for a secret in history is rotating it.
 
 The plan and the reason for each scan show at the top of every run's summary.
-A repo can tune its plan with an optional `.scan-profile.yml` (see `templates/scan-profile.example.yml`).
+`scans:` as a workflow input limits a run to some scan types, e.g. a post-deploy `dast` job.
+A Dockerfile that can't be built without build args or secrets gives a non-blocking
+`image-build-failed` finding; set `image_scan: false` for that repo or list the Dockerfiles that do build.
 
 ## Policy, modes and exceptions
 

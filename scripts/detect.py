@@ -18,7 +18,7 @@ from pathlib import Path
 
 import yaml
 
-ALL_SCANS = ["secrets", "sast", "sca", "iac", "container", "ansible"]
+ALL_SCANS = ["secrets", "sast", "sca", "iac", "container", "image", "dast", "ansible"]
 
 SOURCE_EXT = {
     ".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".go", ".java", ".kt",
@@ -179,7 +179,34 @@ def ungated_deploys(root: Path, policy: dict, repo: str) -> list[dict]:
     return hits
 
 
-def plan(root: Path, policy: dict, repo: str, image_input: str = "") -> dict:
+def semgrep_rulesets(root: Path, files: list[str], policy: dict) -> list[str]:
+    """Base rulesets plus language/framework packs that match what the repo contains."""
+    rules = list(policy.get("semgrep_base") or ["p/default"])
+    exts = {os.path.splitext(f)[1].lower() for f in files}
+    by_ext = policy.get("semgrep_by_extension") or {}
+    for ext, packs in by_ext.items():
+        if ext in exts:
+            rules += packs
+    deps: set[str] = set()
+    for f in files:
+        if os.path.basename(f) == "package.json" and "node_modules" not in f:
+            try:
+                pkg = json.loads((root / f).read_text(encoding="utf-8"))
+                deps |= set(pkg.get("dependencies") or {}) | set(pkg.get("devDependencies") or {})
+            except (OSError, ValueError):
+                pass
+    for dep, packs in (policy.get("semgrep_by_dependency") or {}).items():
+        if dep in deps:
+            rules += packs
+    seen: list[str] = []
+    for r in rules:
+        if r not in seen:
+            seen.append(r)
+    return seen
+
+
+def plan(root: Path, policy: dict, repo: str, image_input: str = "", only: str = "",
+         dast_input: str = "") -> dict:
     profile = load_yaml(root / ".scan-profile.yml") or load_yaml(root / ".scan-profile.yaml")
     excludes = list(policy.get("exclude_paths") or []) + list(profile.get("paths_ignore") or [])
     files = [f for f in tracked_files(root) if not excluded(f, excludes)]
@@ -190,9 +217,20 @@ def plan(root: Path, policy: dict, repo: str, image_input: str = "") -> dict:
     if image:
         found.add("container")
         why["container"] = [f"image {image}"]
-    elif has_dockerfile:
-        notes.append("Dockerfile found but no image ref: image scan skipped (the Dockerfile itself is checked by iac). "
-                     "Set `image:` in .scan-profile.yml or pass the image-ref input.")
+    # Build-and-scan the images this repo ships (before they're pushed or deployed).
+    dockerfiles = [d for d in (profile.get("dockerfiles") or []) if d in files]
+    if not dockerfiles and "Dockerfile" in files:
+        dockerfiles = ["Dockerfile"]
+    if dockerfiles and policy.get("image_scan", "auto") != "off" and not profile.get("image_scan") is False:
+        found.add("image")
+        why["image"] = dockerfiles[:3]
+    elif has_dockerfile and not image:
+        notes.append("Dockerfile found outside the repo root: list it under `dockerfiles:` in .scan-profile.yml "
+                     "to build and scan the image.")
+    dast_target = dast_input or profile.get("dast_target") or ""
+    if dast_target:
+        found.add("dast")
+        why["dast"] = [dast_target]
 
     for s in profile.get("add") or []:
         if s not in ALL_SCANS:
@@ -222,6 +260,13 @@ def plan(root: Path, policy: dict, repo: str, image_input: str = "") -> dict:
         raise SystemExit(f"invalid mode: {mode}")
 
     scans = [s for s in ALL_SCANS if s in found]
+    if only:
+        wanted = [x.strip() for x in only.split(",") if x.strip()]
+        unknown = [x for x in wanted if x not in ALL_SCANS]
+        if unknown:
+            raise SystemExit(f"unknown scan type(s) in scans input: {unknown}")
+        scans = [x for x in scans if x in wanted]
+        notes.append(f"Limited to: {', '.join(wanted)} (scans input).")
     disabled = repo in (policy.get("disabled") or [])
     if disabled:
         scans = []
@@ -244,7 +289,10 @@ def plan(root: Path, policy: dict, repo: str, image_input: str = "") -> dict:
         "image": image,
         "reasons": {s: why.get(s, []) for s in scans},
         "notes": notes,
-        "semgrep_config": profile.get("semgrep_config") or policy.get("semgrep_config", "p/default"),
+        "semgrep_config": ",".join([profile["semgrep_config"]] if profile.get("semgrep_config")
+                                   else semgrep_rulesets(root, files, policy) + list(profile.get("semgrep_extra") or [])),
+        "dockerfiles": dockerfiles,
+        "dast_target": dast_target,
         "ignore_unfixed": bool(policy.get("ignore_unfixed", True)),
         "exclude_paths": excludes,
     }
@@ -279,10 +327,12 @@ def main() -> int:
     ap.add_argument("--runner", default="")
     ap.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", "local/repo"))
     ap.add_argument("--image", default="")
+    ap.add_argument("--only", default="", help="comma list: run only these scan types (if detected)")
+    ap.add_argument("--dast-target", default="")
     ap.add_argument("--github-output", action="store_true")
     args = ap.parse_args()
 
-    result = plan(Path(args.repo_root), load_yaml(Path(args.policy)), args.repo, args.image)
+    result = plan(Path(args.repo_root), load_yaml(Path(args.policy)), args.repo, args.image, args.only, args.dast_target)
     result["settings"] = settings(load_yaml(Path(args.config)) if args.config else {}, args.runner)
     print(json.dumps(result, indent=2))
 
@@ -295,6 +345,8 @@ def main() -> int:
             fh.write(f"mode={result['mode']}\n")
             fh.write(f"image={result['image']}\n")
             fh.write(f"semgrep_config={result['semgrep_config']}\n")
+            fh.write(f"dockerfiles={','.join(result['dockerfiles'])}\n")
+            fh.write(f"dast_target={result['dast_target']}\n")
             fh.write(f"ignore_unfixed={str(result['ignore_unfixed']).lower()}\n")
             fh.write(f"exclude_paths={','.join(result['exclude_paths'])}\n")
             for k, v in result["settings"].items():

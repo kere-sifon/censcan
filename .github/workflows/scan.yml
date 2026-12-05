@@ -19,6 +19,16 @@ on:
         description: Branch, tag or SHA of kere-sifon/censcan to take scripts and policy from.
         type: string
         default: main
+      scans:
+        description: >-
+          Run only these scan types (comma list, e.g. "dast"), if detected. Empty = all detected.
+          Use "dast" in a job after deploy to test the new version.
+        type: string
+        default: ""
+      dast-target:
+        description: URL for the ZAP baseline scan (overrides dast_target in .scan-profile.yml).
+        type: string
+        default: ""
     secrets:
       # All optional. Callers pass only what they need (never `secrets: inherit`).
       NTFY_TOKEN:
@@ -52,6 +62,8 @@ jobs:
       semgrep_config: ${{ steps.plan.outputs.semgrep_config }}
       ignore_unfixed: ${{ steps.plan.outputs.ignore_unfixed }}
       exclude_paths: ${{ steps.plan.outputs.exclude_paths }}
+      dockerfiles: ${{ steps.plan.outputs.dockerfiles }}
+      dast_target: ${{ steps.plan.outputs.dast_target }}
       runner: ${{ steps.plan.outputs.runner }}
       s3_bucket: ${{ steps.plan.outputs.s3_bucket }}
       s3_prefix: ${{ steps.plan.outputs.s3_prefix }}
@@ -77,6 +89,8 @@ jobs:
         env:
           IMAGE_INPUT: ${{ inputs.image-ref }}
           RUNNER_INPUT: ${{ inputs.runner }}
+          ONLY_INPUT: ${{ inputs.scans }}
+          DAST_INPUT: ${{ inputs.dast-target }}
           IS_FORK_PR: ${{ github.event.pull_request.head.repo.fork || 'false' }}
           VAR_CENSCAN_RUNNER: ${{ vars.CENSCAN_RUNNER }}
           VAR_SCAN_RESULTS_S3_BUCKET: ${{ vars.SCAN_RESULTS_S3_BUCKET }}
@@ -88,7 +102,7 @@ jobs:
         run: |
           python "$CENSCAN_DIR/scripts/detect.py" --repo-root . \
             --policy "$CENSCAN_DIR/policy.yml" --config "$CENSCAN_DIR/config.yml" \
-            --image "$IMAGE_INPUT" --runner "$RUNNER_INPUT" --github-output
+            --image "$IMAGE_INPUT" --runner "$RUNNER_INPUT" --only "$ONLY_INPUT" --dast-target "$DAST_INPUT" --github-output
 
   scan:
     name: scan (${{ matrix.scan }})
@@ -114,7 +128,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Trivy DB cache
-        if: contains(fromJSON('["sca","iac","container"]'), matrix.scan)
+        if: contains(fromJSON('["sca","iac","container","image"]'), matrix.scan)
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/trivy
@@ -129,6 +143,8 @@ jobs:
           SEMGREP_CONFIG: ${{ needs.detect.outputs.semgrep_config }}
           IGNORE_UNFIXED: ${{ needs.detect.outputs.ignore_unfixed }}
           EXCLUDE_PATHS: ${{ needs.detect.outputs.exclude_paths }}
+          DOCKERFILES: ${{ needs.detect.outputs.dockerfiles }}
+          DAST_TARGET: ${{ needs.detect.outputs.dast_target }}
           TRIVY_DB_REPOSITORY: ${{ needs.detect.outputs.trivy_db_repository }}
           TRIVY_USERNAME: ${{ secrets.CENSCAN_REGISTRY_USER }}
           TRIVY_PASSWORD: ${{ secrets.CENSCAN_REGISTRY_TOKEN }}

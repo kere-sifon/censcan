@@ -1,0 +1,59 @@
+# Weekly secret scan of every commit on every branch of every kere-sifon repo. Push scans only
+# look at current files; this finds secrets that were committed and later deleted. Report-only:
+# results go to the run summary and ntfy, and the fix is rotating the secret.
+name: censcan-history-scan
+
+on:
+  schedule:
+    - cron: "23 6 * * 0"   # Sundays 06:23 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  history:
+    runs-on: ${{ vars.CENSCAN_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --quiet -r requirements.txt
+      - name: Install gitleaks and gh
+        run: |
+          . scripts/install-tools.sh && install_gitleaks
+          echo "$RUNNER_TEMP/censcan-bin" >> "$GITHUB_PATH"
+          command -v gh >/dev/null && exit 0
+          (type -p wget >/dev/null || (sudo apt-get update && sudo apt-get install -y wget)) >/dev/null
+          sudo mkdir -p -m 755 /etc/apt/keyrings
+          wget -qO- https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo tee /etc/apt/keyrings/githubcli-archive-keyring.gpg >/dev/null
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | sudo tee /etc/apt/sources.list.d/github-cli.list >/dev/null
+          sudo apt-get update -qq && sudo apt-get install -y -qq gh
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: app
+        with:
+          client-id: ${{ vars.CENSCAN_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CENSCAN_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+      - name: Scan history
+        id: scan
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          python scripts/history_scan.py --org "${{ github.repository_owner }}" \
+            --policy policy.yml --exceptions exceptions.yml --out "$RUNNER_TEMP/history.json"
+      - name: Notify ntfy
+        if: steps.scan.outputs.total != '0'
+        env:
+          HEADLINE: ${{ steps.scan.outputs.headline }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          url="$(python -c "import yaml;print(yaml.safe_load(open('config.yml')).get('ntfy_url') or '')")"
+          [ -n "$url" ] || exit 0
+          auth=(); [ -n "${NTFY_TOKEN:-}" ] && auth=(-H "Authorization: Bearer $NTFY_TOKEN")
+          curl -fsS --max-time 15 "${auth[@]}" -H "Title: censcan history scan" -H "Priority: high" \
+            -H "Tags: key" -H "Click: $RUN_URL" -d "$HEADLINE" "$url" || echo "::warning::ntfy push failed"

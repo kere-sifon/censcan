@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Run one scan type and write its raw JSON into OUT_DIR.
-#   run-scan.sh <secrets|sast|sca|iac|container|ansible> <out-dir>
+#   run-scan.sh <secrets|sast|sca|iac|container|image|dast|ansible> <out-dir>
 # Env (set by scan.yml from the detect plan):
-#   IMAGE_REF, SEMGREP_CONFIG, IGNORE_UNFIXED (true|false), EXCLUDE_PATHS (comma list)
+#   IMAGE_REF, SEMGREP_CONFIG (comma list), IGNORE_UNFIXED (true|false), EXCLUDE_PATHS (comma list)
+#   DOCKERFILES (comma list, for image), DAST_TARGET (URL, for dast)
 #   TRIVY_DB_REPOSITORY (optional, e.g. a Nexus proxy of ghcr.io/aquasecurity/trivy-db)
 # Findings never fail this script; only a broken scanner does. The report job gates.
 set -euo pipefail
@@ -11,44 +12,7 @@ SCAN="${1:?scan type}"
 OUT="${2:?out dir}"
 mkdir -p "$OUT"
 
-# Pinned scanner versions. Bump here; checksums are verified on download.
-TRIVY_VERSION="0.77.0"
-GITLEAKS_VERSION="8.30.1"
-SEMGREP_VERSION="1.188.0"
-ANSIBLE_LINT_VERSION="26.11.1"
-
-BIN="${RUNNER_TEMP:-/tmp}/censcan-bin"
-mkdir -p "$BIN"
-export PATH="$BIN:$PATH"
-
-case "$(uname -m)" in
-  x86_64)  TRIVY_ARCH="Linux-64bit"; GL_ARCH="linux_x64" ;;
-  aarch64|arm64) TRIVY_ARCH="Linux-ARM64"; GL_ARCH="linux_arm64" ;;
-  *) echo "unsupported arch $(uname -m)" >&2; exit 1 ;;
-esac
-
-fetch_verified() {  # url checksums_url asset_name
-  local url="$1" sums="$2" asset="$3" tmp
-  tmp="$(mktemp -d)"
-  curl -fsSL --retry 3 -o "$tmp/$asset" "$url"
-  curl -fsSL --retry 3 -o "$tmp/sums.txt" "$sums"
-  (cd "$tmp" && grep " ${asset}\$" sums.txt | sha256sum -c -) >&2
-  tar -xzf "$tmp/$asset" -C "$BIN"
-  rm -rf "$tmp"
-}
-
-install_trivy() {
-  command -v trivy >/dev/null && trivy --version | grep -q "$TRIVY_VERSION" && return
-  local a="trivy_${TRIVY_VERSION}_${TRIVY_ARCH}.tar.gz"
-  fetch_verified "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/$a" \
-    "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_checksums.txt" "$a"
-}
-
-install_gitleaks() {
-  local a="gitleaks_${GITLEAKS_VERSION}_${GL_ARCH}.tar.gz"
-  fetch_verified "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$a" \
-    "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_checksums.txt" "$a"
-}
+. "$(dirname "$0")/install-tools.sh"
 
 pip_tool() { python3 -m pip install --quiet --disable-pip-version-check "$@"; }
 
@@ -74,7 +38,9 @@ case "$SCAN" in
     pip_tool "semgrep==${SEMGREP_VERSION}"
     EXCL=(); IFS=',' read -ra parts <<< "${EXCLUDE_PATHS:-}"
     for p in "${parts[@]}"; do [ -n "$p" ] && EXCL+=(--exclude "${p%/}"); done
-    semgrep scan --config "${SEMGREP_CONFIG:-p/default}" --metrics=off --json \
+    CFG=(); IFS=',' read -ra cfgs <<< "${SEMGREP_CONFIG:-p/default}"
+    for c in "${cfgs[@]}"; do [ -n "$c" ] && CFG+=(--config "$c"); done
+    semgrep scan "${CFG[@]}" --metrics=off --json \
       --output "$OUT/semgrep.json" "${EXCL[@]}" .
     ;;
   sca)
@@ -92,6 +58,43 @@ case "$SCAN" in
     : "${IMAGE_REF:?container scan needs IMAGE_REF}"
     # Private registries: set TRIVY_USERNAME / TRIVY_PASSWORD from secrets.
     trivy image --scanners vuln "${UNFIXED[@]}" "${TRIVY_COMMON[@]}" -o "$OUT/trivy-container.json" "$IMAGE_REF"
+    ;;
+  image)
+    # Build each Dockerfile locally (never pushed) and scan the result, so the image that
+    # ships is checked before deploy. Needs Docker on the runner (your deploy runners have it).
+    install_trivy
+    command -v docker >/dev/null || { echo "image scan needs docker on the runner" >&2; exit 1; }
+    : "${DOCKERFILES:?image scan needs DOCKERFILES}"
+    IFS=',' read -ra dfs <<< "$DOCKERFILES"
+    n=0
+    for df in "${dfs[@]}"; do
+      [ -n "$df" ] || continue
+      n=$((n + 1)); tag="censcan-local/scan-${GITHUB_RUN_ID:-local}-$n:latest"
+      echo "building $df as $tag"
+      if ! DOCKER_BUILDKIT=1 docker build --pull -q -f "$df" -t "$tag" "$(dirname "$df")" > "$OUT/build-$n.log" 2>&1; then
+        # A Dockerfile that needs build args/secrets the scan doesn't have: report it, don't break the gate.
+        tail -5 "$OUT/build-$n.log" >&2
+        python3 -c "import json,sys;print(json.dumps({'dockerfile':sys.argv[1]}))" "$df" >> "$OUT/image-build-failed.jsonl"
+        continue
+      fi
+      rm -f "$OUT/build-$n.log"
+      trivy image --image-src docker --scanners vuln "${UNFIXED[@]}" "${TRIVY_COMMON[@]}" \
+        -o "$OUT/trivy-image-$n.json" "$tag"
+      docker rmi -f "$tag" >/dev/null 2>&1 || true
+    done
+    ;;
+  dast)
+    # OWASP ZAP baseline: passive scan of a running site (headers, cookies, info leaks).
+    # Doesn't attack the target. Report-only flags (-I) so ZAP itself never fails the job.
+    : "${DAST_TARGET:?dast scan needs DAST_TARGET}"
+    command -v docker >/dev/null || { echo "dast scan needs docker on the runner" >&2; exit 1; }
+    chmod 777 "$OUT"
+    set +e
+    docker run --rm -v "$OUT":/zap/wrk:rw "$ZAP_IMAGE" \
+      zap-baseline.py -t "$DAST_TARGET" -J zap.json -I -m 3
+    rc=$?
+    set -e
+    [ -f "$OUT/zap.json" ] || { echo "ZAP produced no report (rc=$rc)" >&2; exit 1; }
     ;;
   ansible)
     pip_tool "ansible-lint==${ANSIBLE_LINT_VERSION}"

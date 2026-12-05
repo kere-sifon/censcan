@@ -11,6 +11,8 @@ gates:
   sca:       [CRITICAL]
   iac:       [CRITICAL, HIGH]
   container: [CRITICAL]
+  image:     [CRITICAL]
+  dast:      [HIGH]       # ZAP baseline; High alerts are rare (missing CSP etc. are Medium)
   ansible:   [CRITICAL, HIGH]
   policy:    [CRITICAL, HIGH]   # censcan's own rules, e.g. other-scanner
 
@@ -65,7 +67,23 @@ deploy_patterns:
 notify_on: [CRITICAL]
 
 # Scanner settings handed to every scan job.
-semgrep_config: p/default
+# Semgrep: base rulesets for every repo, plus packs picked from file types and dependencies.
+# (A repo's .scan-profile.yml `semgrep_config:` replaces all of this; `semgrep_extra:` adds to it.)
+semgrep_base: [p/default, p/owasp-top-ten]
+semgrep_by_extension:
+  .py: [p/python]
+  .js: [p/javascript]
+  .jsx: [p/javascript, p/react]
+  .mjs: [p/javascript]
+  .ts: [p/typescript]
+  .tsx: [p/typescript, p/react]
+semgrep_by_dependency:
+  react: [p/react]
+  express: [p/expressjs]
+
+# image: build each Dockerfile in the scan job (never pushed) and scan the result with Trivy.
+#   auto = whenever a root Dockerfile (or .scan-profile.yml `dockerfiles:`) exists; off = never
+image_scan: auto
 ignore_unfixed: true          # SCA/container: skip CVEs with no fixed version yet
 exclude_paths: [node_modules/, vendor/, .terraform/, dist/, build/, .venv/, venv/]
 

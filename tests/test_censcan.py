@@ -38,9 +38,9 @@ def test_detect_mixed_repo(tmp_path):
         "node_modules/x/index.js": "x\n",
     })
     p = detect.plan(repo, POLICY, "o/r")
-    assert p["scans"] == ["secrets", "sast", "sca", "iac", "ansible"]
+    assert p["scans"] == ["secrets", "sast", "sca", "iac", "image", "ansible"]
     assert p["mode"] == "audit"
-    assert any("Dockerfile" in n for n in p["notes"])
+    assert p["dockerfiles"] == ["Dockerfile"]
 
 
 def test_detect_profile_and_policy_override(tmp_path):
@@ -175,3 +175,55 @@ def test_ungated_deploy_detected(tmp_path):
     f = gate.policy_findings(p["ungated_deploys"], policy)
     assert f[0]["id"] == "ungated-deploy" and f[0]["severity"] == "HIGH"
     assert detect.plan(repo, {**policy, "ungated_deploys": "off"}, "o/r")["ungated_deploys"] == []
+
+
+def test_semgrep_rulesets_follow_languages_and_deps(tmp_path):
+    policy = {"semgrep_base": ["p/default"], "semgrep_by_extension": {".py": ["p/python"], ".tsx": ["p/typescript", "p/react"]},
+              "semgrep_by_dependency": {"express": ["p/expressjs"]}}
+    repo = make_repo(tmp_path, {"app.py": "x=1\n", "ui/App.tsx": "x\n",
+                                "package.json": '{"dependencies": {"express": "^4"}}'})
+    p = detect.plan(repo, policy, "o/r")
+    assert p["semgrep_config"] == "p/default,p/python,p/typescript,p/react,p/expressjs"
+    repo2 = make_repo(tmp_path / "b", {"a.py": "x\n", ".scan-profile.yml": "semgrep_config: p/ci\n"})
+    assert detect.plan(repo2, policy, "o/r")["semgrep_config"] == "p/ci"
+
+
+def test_image_dast_and_only(tmp_path):
+    repo = make_repo(tmp_path, {"Dockerfile": "FROM x\n", "api/Dockerfile": "FROM y\n",
+                                ".scan-profile.yml": "dockerfiles: [Dockerfile, api/Dockerfile]\ndast_target: https://app.lan\n"})
+    p = detect.plan(repo, {}, "o/r")
+    assert "image" in p["scans"] and "dast" in p["scans"]
+    assert p["dockerfiles"] == ["Dockerfile", "api/Dockerfile"] and p["dast_target"] == "https://app.lan"
+    assert detect.plan(repo, {}, "o/r", only="dast")["scans"] == ["dast"]
+    assert "image" not in detect.plan(repo, {"image_scan": "off"}, "o/r")["scans"]
+    plain = make_repo(tmp_path / "p", {"a.js": "x\n"})
+    assert "dast" in detect.plan(plain, {}, "o/r", dast_input="https://x")["scans"]
+
+
+def test_collect_images_and_zap(tmp_path):
+    src, dst = tmp_path / "raw", tmp_path / "out"
+    src.mkdir()
+    for n, cve in ((1, "CVE-A"), (2, "CVE-B")):
+        (src / f"trivy-image-{n}.json").write_text(json.dumps({"Results": [{"Target": f"img{n}",
+            "Vulnerabilities": [{"VulnerabilityID": cve, "Severity": "CRITICAL", "PkgName": "openssl"}]}]}))
+    (src / "zap.json").write_text(json.dumps({"site": [{"@name": "https://app.lan", "alerts": [
+        {"pluginid": "10038", "riskcode": "2", "name": "CSP Header Not Set", "count": "3",
+         "instances": [{"uri": "https://app.lan/"}]},
+        {"pluginid": "10020", "riskcode": "3", "name": "Bad thing", "instances": []}]}]}))
+    f = collect.collect(src, dst)
+    assert {(x["scan"], x["id"], x["severity"]) for x in f} == {
+        ("image", "CVE-A", "CRITICAL"), ("image", "CVE-B", "CRITICAL"),
+        ("dast", "zap-10038", "MEDIUM"), ("dast", "zap-10020", "HIGH")}
+    assert json.loads((dst / "present.json").read_text()) == ["dast", "image"]
+    assert len(json.loads((dst / "trivy.json").read_text())["Results"]) == 2
+
+
+def test_image_build_failure_is_reported_not_missing(tmp_path):
+    src, dst = tmp_path / "raw", tmp_path / "out"
+    src.mkdir()
+    (src / "image-build-failed.jsonl").write_text('{"dockerfile": "Dockerfile"}\n')
+    f = collect.collect(src, dst)
+    assert f[0]["id"] == "image-build-failed" and f[0]["severity"] == "MEDIUM"
+    assert json.loads((dst / "present.json").read_text()) == ["image"]
+    v = gate.judge(f, {"gates": {"image": ["CRITICAL"]}}, [], "o/r", "enforce", dt.date(2026, 12, 4), ["image"], ["image"])
+    assert not v["fail"]

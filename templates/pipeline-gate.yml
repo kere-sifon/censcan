@@ -45,3 +45,12 @@ jobs:
     runs-on: ${{ vars.CENSCAN_RUNNER || 'ubuntu-latest' }}
     steps:
       - run: echo "deploy here"
+
+  # Optional: ZAP baseline against the freshly deployed version (report + ntfy; set
+  # dast gate to [] in policy.yml if you never want it to fail the run).
+  # dast:
+  #   needs: deploy
+  #   uses: kere-sifon/censcan/.github/workflows/scan.yml@main
+  #   with:
+  #     scans: dast
+  #     dast-target: https://<app>.k8s.keresifon.com

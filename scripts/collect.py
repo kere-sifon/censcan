@@ -25,6 +25,16 @@ PRODUCED_BY = {"gitleaks.json": "secrets", "semgrep.json": "sast", "trivy-sca.js
 TRIVY_SCAN = {"trivy-sca.json": "sca", "trivy-iac.json": "iac", "trivy-container.json": "container",
               "trivy-image-*.json": "image"}
 ZAP_SEV = {"3": "HIGH", "2": "MEDIUM", "1": "LOW", "0": "INFO"}
+# SonarQube Cloud impact severities (Clean Code taxonomy), then the legacy issue severities as a fallback.
+SONAR_IMPACT_SEV = {"BLOCKER": "CRITICAL", "HIGH": "HIGH", "MEDIUM": "MEDIUM", "LOW": "LOW", "INFO": "INFO"}
+SONAR_LEGACY_SEV = {"BLOCKER": "CRITICAL", "CRITICAL": "HIGH", "MAJOR": "MEDIUM", "MINOR": "LOW", "INFO": "INFO"}
+SEV_RANK = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO", "UNKNOWN"]
+
+
+def sonar_issue_sev(issue: dict) -> str:
+    sevs = [SONAR_IMPACT_SEV.get((m.get("severity") or "").upper()) for m in issue.get("impacts") or []]
+    sevs = [s for s in sevs if s] or [SONAR_LEGACY_SEV.get((issue.get("severity") or "").upper(), "UNKNOWN")]
+    return min(sevs, key=SEV_RANK.index)
 
 
 def load(path: Path):
@@ -129,7 +139,18 @@ def collect(src: Path, dst: Path) -> list[dict]:
         elif status == "NOT_CONFIGURED":
             findings.append({"scan": "quality", "tool": "sonarqube", "id": "sonar-not-configured", "severity": "MEDIUM",
                              "title": "Repo is in sonar_projects but no SONAR_TOKEN was passed to censcan", "path": None})
-        elif status == "SCANNER_FAILED":
+        for i in sq.get("issues") or []:
+            qualities = "/".join(sorted({m["quality"] for m in i.get("impacts") or [] if m.get("quality")})) or i.get("type")
+            findings.append({"scan": "quality", "tool": "sonarqube", "id": i.get("rule"),
+                             "severity": sonar_issue_sev(i),
+                             "title": f"[{qualities}] {i.get('message') or ''}"[:200],
+                             "path": i.get("file"), "line": i.get("line")})
+        for h in sq.get("hotspots") or []:
+            findings.append({"scan": "quality", "tool": "sonarqube", "id": f"hotspot:{h.get('rule')}",
+                             "severity": sev(h.get("probability")),
+                             "title": f"[Security hotspot, review] {h.get('message') or ''}"[:200],
+                             "path": h.get("file"), "line": h.get("line")})
+        if status == "SCANNER_FAILED":
             findings.append({"scan": "quality", "tool": "sonarqube", "id": "sonar-scanner-failed", "severity": "MEDIUM",
                              "title": f"SonarQube Cloud analysis failed: {sq.get('reason')}", "path": None})
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """After sonar-scanner: wait for SonarQube to process the analysis, then save the quality gate
-result and open-issue counts as sonar.json for collect.py.
+result, every open issue and every security hotspot still to review as sonar.json for collect.py.
 
 Reads .scannerwork/report-task.txt (written by the scanner), polls the Compute Engine task until
 it finishes, then asks for the gate status of that exact analysis. Uses SONAR_TOKEN.
@@ -21,6 +21,39 @@ def api(url: str, token: str) -> dict:
     req = urllib.request.Request(url, headers={"Authorization": "Basic " + base64.b64encode(f"{token}:".encode()).decode()})
     with urllib.request.urlopen(req, timeout=30) as r:
         return json.load(r)
+
+
+MAX_PAGES = 20  # 500 per page; the issues API itself stops at 10,000
+
+
+def fetch_all(host: str, path: str, params: dict, key: str, token: str) -> list[dict]:
+    items: list[dict] = []
+    for page in range(1, MAX_PAGES + 1):
+        data = api(f"{host}{path}?" + urllib.parse.urlencode({**params, "ps": 500, "p": page}), token)
+        batch = data.get(key) or []
+        items += batch
+        total = (data.get("paging") or {}).get("total", data.get("total", 0))
+        if not batch or len(items) >= total:
+            break
+    return items
+
+
+def file_of(component: str) -> str:
+    return component.split(":", 1)[1] if ":" in component else component
+
+
+def slim_issue(i: dict) -> dict:
+    impacts = i.get("impacts") or []
+    return {"key": i.get("key"), "rule": i.get("rule"), "type": i.get("type"), "severity": i.get("severity"),
+            "impacts": [{"quality": m.get("softwareQuality"), "severity": m.get("severity")} for m in impacts],
+            "file": file_of(i.get("component", "")), "line": i.get("line"), "message": i.get("message"),
+            "effort": i.get("effort")}
+
+
+def slim_hotspot(h: dict) -> dict:
+    return {"key": h.get("key"), "rule": h.get("ruleKey"), "probability": h.get("vulnerabilityProbability"),
+            "category": h.get("securityCategory"), "file": file_of(h.get("component", "")),
+            "line": h.get("line"), "message": h.get("message")}
 
 
 def main() -> int:
@@ -50,6 +83,10 @@ def main() -> int:
         {"componentKeys": project, "resolved": "false", "ps": 1,
          "facets": "impactSeverities,impactSoftwareQualities", **scope}), token)
     facets = {f["property"]: {v["val"]: v["count"] for v in f["values"]} for f in issues.get("facets", [])}
+    all_issues = fetch_all(host, "/api/issues/search",
+                           {"componentKeys": project, "resolved": "false", **scope}, "issues", token)
+    hotspots = fetch_all(host, "/api/hotspots/search",
+                         {"projectKey": project, "status": "TO_REVIEW", **scope}, "hotspots", token)
     result = {
         "project": project,
         "status": gate.get("status"),
@@ -60,10 +97,13 @@ def main() -> int:
         "by_severity": facets.get("impactSeverities", {}),
         "by_quality": facets.get("impactSoftwareQualities", {}),
         "url": task.get("dashboardUrl"),
+        "issues": [slim_issue(i) for i in all_issues],
+        "hotspots": [slim_hotspot(h) for h in hotspots],
         "scope": scope or {"branch": "main"},
     }
     out.write_text(json.dumps(result, indent=1))
-    print(f"quality gate {result['status']}, {result['open_issues']} open issues: {result['url']}")
+    print(f"quality gate {result['status']}, {result['open_issues']} open issues, "
+          f"{len(result['hotspots'])} hotspots to review: {result['url']}")
     return 0
 
 

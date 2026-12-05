@@ -257,3 +257,25 @@ def test_missing_report_only_scan_does_not_block():
     assert not v["fail"] and v["missing_scans"] == ["quality"]
     v = gate.judge([], pol, [], "o/r", "enforce", dt.date.today(), ["sast", "quality"], ["quality"])
     assert v["fail"]
+
+
+def test_sonar_issues_become_findings(tmp_path):
+    src, dst = tmp_path / "raw", tmp_path / "out"
+    src.mkdir()
+    (src / "sonar.json").write_text(json.dumps({"status": "OK", "issues": [
+        {"rule": "typescript:S1854", "impacts": [{"quality": "MAINTAINABILITY", "severity": "MEDIUM"}],
+         "file": "lib/a.ts", "line": 4, "message": "Remove this useless assignment"},
+        {"rule": "typescript:S2068", "impacts": [{"quality": "SECURITY", "severity": "BLOCKER"},
+                                                 {"quality": "RELIABILITY", "severity": "LOW"}],
+         "file": "lib/b.ts", "line": 9, "message": "Hard-coded password"},
+        {"rule": "css:S4666", "severity": "MINOR", "file": "app/x.css", "line": 1, "message": "Duplicate selector"}],
+        "hotspots": [{"rule": "typescript:S5332", "probability": "LOW", "file": "lib/c.ts", "line": 2,
+                      "message": "Using http protocol is insecure"}]}))
+    f = collect.collect(src, dst)
+    by_id = {x["id"]: x for x in f}
+    assert by_id["typescript:S1854"]["severity"] == "MEDIUM" and by_id["typescript:S1854"]["line"] == 4
+    assert by_id["typescript:S2068"]["severity"] == "CRITICAL"          # worst impact wins
+    assert by_id["css:S4666"]["severity"] == "LOW"                      # legacy severity fallback
+    assert by_id["hotspot:typescript:S5332"]["severity"] == "LOW"
+    v = gate.judge(f, {"gates": {"quality": []}}, [], "o/app", "enforce", dt.date(2026, 12, 5), ["quality"], ["quality"])
+    assert not v["fail"] and len(v["other"]) == 4                      # still report-only

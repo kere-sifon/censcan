@@ -51,6 +51,10 @@ receipt-ai and finance-agent (`sonar_projects` in `policy.yml`; organization and
 
 - **Report-only:** `gates.quality: []`. A failed quality gate shows in the summary, ntfy and the
   Sonar dashboard but doesn't block. `[HIGH]` makes it block.
+- **Every open issue and every security hotspot still to review becomes a finding**, not just the gate
+  result. Sonar's impact severity maps as BLOCKER→CRITICAL, HIGH, MEDIUM, LOW, INFO (legacy issues:
+  CRITICAL→HIGH, MAJOR→MEDIUM, MINOR→LOW). They show in the run summary (top 50 by severity) and
+  in full in `verdict.json` / `sonar.json` in the results bucket. A failed gate is still its own finding.
 - **Coverage is excluded** (`sonar_coverage: false`) because no test coverage is sent yet; otherwise
   the default "Sonar way" gate fails every PR at 0%.
 - **Pushes to other branches are skipped** (the Free plan only analyses PRs and the default branch).

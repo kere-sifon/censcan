@@ -117,8 +117,16 @@ case "$SCAN" in
     if [ -n "${SONAR_PR:-}" ]; then
       ARGS+=(-Dsonar.pullrequest.key="$SONAR_PR" -Dsonar.pullrequest.branch="$SONAR_PR_BRANCH" -Dsonar.pullrequest.base="$SONAR_PR_BASE")
     fi
-    npx --yes "@sonar/scan@${SONAR_SCAN_VERSION}" "${ARGS[@]}"
-    python3 "$(dirname "$0")/sonar_result.py" "$OUT/sonar.json"
+    # A Sonar-side failure (bad token, wrong org/project key, outage) must not fail the scan job:
+    # quality is report-only, so record it as a finding and carry on.
+    if ! npx --yes "@sonar/scan@${SONAR_SCAN_VERSION}" "${ARGS[@]}" 2>&1 | tee "$OUT/sonar-scanner.log"; then
+      reason=$(grep -m1 -E '\[ERROR\]' "$OUT/sonar-scanner.log" | sed -E 's/.*\[ERROR\] *(ScannerEngine: |Bootstrapper: )?//' || true)
+      python3 -c "import json,sys;print(json.dumps({'status':'SCANNER_FAILED','reason':sys.argv[1] or 'scanner exited non-zero'}))" "$reason" > "$OUT/sonar.json"
+      echo "::warning::SonarQube Cloud analysis failed: ${reason:-see log}"; exit 0
+    fi
+    python3 "$(dirname "$0")/sonar_result.py" "$OUT/sonar.json" || {
+      python3 -c "import json;print(json.dumps({'status':'SCANNER_FAILED','reason':'could not fetch quality gate result'}))" > "$OUT/sonar.json"
+      echo "::warning::could not fetch SonarQube quality gate result"; }
     ;;
   ansible)
     pip_tool "ansible-lint==${ANSIBLE_LINT_VERSION}"

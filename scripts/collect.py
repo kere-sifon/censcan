@@ -129,6 +129,9 @@ def collect(src: Path, dst: Path) -> list[dict]:
         elif status == "NOT_CONFIGURED":
             findings.append({"scan": "quality", "tool": "sonarqube", "id": "sonar-not-configured", "severity": "MEDIUM",
                              "title": "Repo is in sonar_projects but no SONAR_TOKEN was passed to censcan", "path": None})
+        elif status == "SCANNER_FAILED":
+            findings.append({"scan": "quality", "tool": "sonarqube", "id": "sonar-scanner-failed", "severity": "MEDIUM",
+                             "title": f"SonarQube Cloud analysis failed: {sq.get('reason')}", "path": None})
 
     (dst / "findings.json").write_text(json.dumps(findings, indent=1), encoding="utf-8")
     present = sorted({scan for pattern, scan in PRODUCED_BY.items() if any(src.glob(pattern))})

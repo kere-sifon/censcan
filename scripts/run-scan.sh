@@ -4,6 +4,8 @@
 # Env (set by scan.yml from the detect plan):
 #   IMAGE_REF, SEMGREP_CONFIG (comma list), IGNORE_UNFIXED (true|false), EXCLUDE_PATHS (comma list)
 #   DOCKERFILES (comma list, for image), DAST_TARGET (URL, for dast)
+#   SONAR_* (for quality): SONAR_TOKEN, SONAR_HOST, SONAR_ORG, SONAR_PROJECT, SONAR_COVERAGE,
+#   SONAR_PR / SONAR_PR_BRANCH / SONAR_PR_BASE on pull requests, SONAR_SKIP_REASON to skip
 #   TRIVY_DB_REPOSITORY (optional, e.g. a Nexus proxy of ghcr.io/aquasecurity/trivy-db)
 # Findings never fail this script; only a broken scanner does. The report job gates.
 set -euo pipefail
@@ -95,6 +97,28 @@ case "$SCAN" in
     rc=$?
     set -e
     [ -f "$OUT/zap.json" ] || { echo "ZAP produced no report (rc=$rc)" >&2; exit 1; }
+    ;;
+  quality)
+    # SonarQube Cloud analysis. The scanner (official @sonar/scan npm package) uploads the code;
+    # sonar_result.py then fetches the quality gate result. Report-only by default (policy gates).
+    if [ -n "${SONAR_SKIP_REASON:-}" ]; then
+      python3 -c "import json,sys;print(json.dumps({'status':'SKIPPED','reason':sys.argv[1]}))" "$SONAR_SKIP_REASON" > "$OUT/sonar.json"
+      echo "quality skipped: $SONAR_SKIP_REASON"; exit 0
+    fi
+    if [ -z "${SONAR_TOKEN:-}" ]; then
+      python3 -c "import json;print(json.dumps({'status':'NOT_CONFIGURED'}))" > "$OUT/sonar.json"
+      echo "::warning::SONAR_TOKEN not passed to censcan; quality scan skipped"; exit 0
+    fi
+    ARGS=(-Dsonar.host.url="$SONAR_HOST" -Dsonar.organization="$SONAR_ORG" -Dsonar.projectKey="$SONAR_PROJECT"
+          -Dsonar.sources=. -Dsonar.scm.provider=git)
+    EXCL="**/node_modules/**,**/.next/**,**/dist/**,**/build/**,**/coverage/**,**/*.min.js"
+    ARGS+=(-Dsonar.exclusions="$EXCL")
+    [ "${SONAR_COVERAGE:-false}" = "true" ] || ARGS+=(-Dsonar.coverage.exclusions="**/*")
+    if [ -n "${SONAR_PR:-}" ]; then
+      ARGS+=(-Dsonar.pullrequest.key="$SONAR_PR" -Dsonar.pullrequest.branch="$SONAR_PR_BRANCH" -Dsonar.pullrequest.base="$SONAR_PR_BASE")
+    fi
+    npx --yes "@sonar/scan@${SONAR_SCAN_VERSION}" "${ARGS[@]}"
+    python3 "$(dirname "$0")/sonar_result.py" "$OUT/sonar.json"
     ;;
   ansible)
     pip_tool "ansible-lint==${ANSIBLE_LINT_VERSION}"

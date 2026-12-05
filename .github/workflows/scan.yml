@@ -37,6 +37,8 @@ on:
         required: false
       CENSCAN_REGISTRY_TOKEN:
         required: false
+      SONAR_TOKEN:
+        required: false   # only for repos listed under sonar_projects in policy.yml
     outputs:
       blocking:
         description: true when the gate failed the run
@@ -64,6 +66,10 @@ jobs:
       exclude_paths: ${{ steps.plan.outputs.exclude_paths }}
       dockerfiles: ${{ steps.plan.outputs.dockerfiles }}
       dast_target: ${{ steps.plan.outputs.dast_target }}
+      sonar_project: ${{ steps.plan.outputs.sonar_project }}
+      sonar_coverage: ${{ steps.plan.outputs.sonar_coverage }}
+      sonar_host: ${{ steps.plan.outputs.sonar_host }}
+      sonar_organization: ${{ steps.plan.outputs.sonar_organization }}
       runner: ${{ steps.plan.outputs.runner }}
       s3_bucket: ${{ steps.plan.outputs.s3_bucket }}
       s3_prefix: ${{ steps.plan.outputs.s3_prefix }}
@@ -117,14 +123,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: ${{ matrix.scan == 'quality' && 0 || 1 }}   # Sonar needs history for new code
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: kere-sifon/censcan
           ref: ${{ inputs.censcan-ref }}
           path: ${{ env.CENSCAN_DIR }}
           persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        if: matrix.scan == 'quality'
+        with:
+          node-version: 22
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        if: matrix.scan == 'sast' || matrix.scan == 'ansible'
+        if: matrix.scan == 'sast' || matrix.scan == 'ansible' || matrix.scan == 'quality'
         with:
           python-version: "3.12"
       - name: Trivy DB cache
@@ -145,6 +156,18 @@ jobs:
           EXCLUDE_PATHS: ${{ needs.detect.outputs.exclude_paths }}
           DOCKERFILES: ${{ needs.detect.outputs.dockerfiles }}
           DAST_TARGET: ${{ needs.detect.outputs.dast_target }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST: ${{ needs.detect.outputs.sonar_host }}
+          SONAR_ORG: ${{ needs.detect.outputs.sonar_organization }}
+          SONAR_PROJECT: ${{ needs.detect.outputs.sonar_project }}
+          SONAR_COVERAGE: ${{ needs.detect.outputs.sonar_coverage }}
+          SONAR_PR: ${{ github.event.pull_request.number }}
+          SONAR_PR_BRANCH: ${{ github.head_ref }}
+          SONAR_PR_BASE: ${{ github.base_ref }}
+          # Free plan: PRs and the main (default) branch only
+          SONAR_SKIP_REASON: >-
+            ${{ github.event_name == 'push' && github.ref_name != github.event.repository.default_branch
+                && format('push to {0}; SonarQube Free analyses PRs and the default branch only', github.ref_name) || '' }}
           TRIVY_DB_REPOSITORY: ${{ needs.detect.outputs.trivy_db_repository }}
           TRIVY_USERNAME: ${{ secrets.CENSCAN_REGISTRY_USER }}
           TRIVY_PASSWORD: ${{ secrets.CENSCAN_REGISTRY_TOKEN }}

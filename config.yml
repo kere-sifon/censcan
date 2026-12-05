@@ -18,3 +18,7 @@ ntfy_url: https://ntfy.k8s.keresifon.com/censcan
 
 # Optional Nexus proxy of ghcr.io/aquasecurity/trivy-db
 trivy_db_repository: ""
+
+# SonarQube Cloud (scan "quality"). Which repos use it is set in policy.yml (sonar_projects).
+sonar_host: https://sonarcloud.io
+sonar_organization: kere-sifon

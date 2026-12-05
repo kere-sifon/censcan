@@ -13,7 +13,7 @@ from pathlib import Path
 
 import boto3
 
-FILES = ["trivy.json", "semgrep.json", "gitleaks.json", "ansible-lint.json", "zap.json", "verdict.json"]
+FILES = ["trivy.json", "semgrep.json", "gitleaks.json", "ansible-lint.json", "zap.json", "sonar.json", "verdict.json"]
 
 
 def repo_slug(repo: str) -> str:

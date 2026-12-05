@@ -20,7 +20,8 @@ ANSIBLE_SEV = {"blocker": "CRITICAL", "critical": "HIGH", "major": "MEDIUM", "mi
 SEMGREP_SEV = {"ERROR": "HIGH", "WARNING": "MEDIUM", "INFO": "LOW"}
 PRODUCED_BY = {"gitleaks.json": "secrets", "semgrep.json": "sast", "trivy-sca.json": "sca",
                "trivy-iac.json": "iac", "trivy-container.json": "container", "ansible-lint.json": "ansible",
-               "trivy-image-*.json": "image", "image-build-failed.jsonl": "image", "zap.json": "dast"}
+               "trivy-image-*.json": "image", "image-build-failed.jsonl": "image", "zap.json": "dast",
+               "sonar.json": "quality"}
 TRIVY_SCAN = {"trivy-sca.json": "sca", "trivy-iac.json": "iac", "trivy-container.json": "container",
               "trivy-image-*.json": "image"}
 ZAP_SEV = {"3": "HIGH", "2": "MEDIUM", "1": "LOW", "0": "INFO"}
@@ -114,6 +115,20 @@ def collect(src: Path, dst: Path) -> list[dict]:
                                  "severity": ZAP_SEV.get(str(a.get("riskcode")), "UNKNOWN"),
                                  "title": a.get("name") or a.get("alert"), "path": inst.get("uri") or site.get("@name"),
                                  "count": a.get("count")})
+
+    p = src / "sonar.json"
+    if p.is_file():
+        shutil.copy(p, dst / "sonar.json")
+        sq = load(p)
+        status = sq.get("status")
+        if status == "ERROR":
+            failed = [c for c in sq.get("conditions", []) if c.get("status") == "ERROR"]
+            why = ", ".join(f"{c['metric']} {c.get('actual')} (limit {c.get('threshold')})" for c in failed) or "see dashboard"
+            findings.append({"scan": "quality", "tool": "sonarqube", "id": "sonar-quality-gate", "severity": "HIGH",
+                             "title": f"SonarQube quality gate failed: {why}", "path": sq.get("url")})
+        elif status == "NOT_CONFIGURED":
+            findings.append({"scan": "quality", "tool": "sonarqube", "id": "sonar-not-configured", "severity": "MEDIUM",
+                             "title": "Repo is in sonar_projects but no SONAR_TOKEN was passed to censcan", "path": None})
 
     (dst / "findings.json").write_text(json.dumps(findings, indent=1), encoding="utf-8")
     present = sorted({scan for pattern, scan in PRODUCED_BY.items() if any(src.glob(pattern))})

@@ -227,3 +227,24 @@ def test_image_build_failure_is_reported_not_missing(tmp_path):
     assert json.loads((dst / "present.json").read_text()) == ["image"]
     v = gate.judge(f, {"gates": {"image": ["CRITICAL"]}}, [], "o/r", "enforce", dt.date(2026, 12, 4), ["image"], ["image"])
     assert not v["fail"]
+
+
+def test_sonar_quality(tmp_path):
+    policy = {"sonar_projects": {"o/app": "o_app"}, "gates": {"quality": []}}
+    repo = make_repo(tmp_path, {"a.ts": "x\n"})
+    p = detect.plan(repo, policy, "o/app")
+    assert "quality" in p["scans"] and p["sonar_project"] == "o_app"
+    assert "quality" not in detect.plan(repo, policy, "o/other")["scans"]
+    src, dst = tmp_path / "raw", tmp_path / "out"
+    src.mkdir()
+    (src / "sonar.json").write_text(json.dumps({"status": "ERROR", "url": "https://sonarcloud.io/x",
+        "conditions": [{"metric": "new_reliability_rating", "status": "ERROR", "actual": "3", "threshold": "1"},
+                       {"metric": "new_duplicated_lines_density", "status": "OK"}]}))
+    f = collect.collect(src, dst)
+    assert f[0]["id"] == "sonar-quality-gate" and "new_reliability_rating 3" in f[0]["title"]
+    v = gate.judge(f, policy, [], "o/app", "enforce", dt.date(2026, 12, 4), ["quality"], ["quality"])
+    assert not v["fail"]                                   # report-only
+    v2 = gate.judge(f, {"gates": {"quality": ["HIGH"]}}, [], "o/app", "enforce", dt.date(2026, 12, 4), ["quality"], ["quality"])
+    assert v2["fail"]                                      # blocking when the gate is turned on
+    (src / "sonar.json").write_text(json.dumps({"status": "SKIPPED", "reason": "push to develop"}))
+    assert collect.collect(src, dst) == [] and json.loads((dst / "present.json").read_text()) == ["quality"]

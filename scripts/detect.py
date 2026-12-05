@@ -18,7 +18,7 @@ from pathlib import Path
 
 import yaml
 
-ALL_SCANS = ["secrets", "sast", "sca", "iac", "container", "image", "dast", "ansible"]
+ALL_SCANS = ["secrets", "sast", "sca", "iac", "container", "image", "dast", "quality", "ansible"]
 
 SOURCE_EXT = {
     ".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".go", ".java", ".kt",
@@ -227,6 +227,10 @@ def plan(root: Path, policy: dict, repo: str, image_input: str = "", only: str =
     elif has_dockerfile and not image:
         notes.append("Dockerfile found outside the repo root: list it under `dockerfiles:` in .scan-profile.yml "
                      "to build and scan the image.")
+    sonar_key = (policy.get("sonar_projects") or {}).get(repo, "")
+    if sonar_key:
+        found.add("quality")
+        why["quality"] = [f"SonarQube project {sonar_key}"]
     dast_target = dast_input or profile.get("dast_target") or ""
     if dast_target:
         found.add("dast")
@@ -292,6 +296,8 @@ def plan(root: Path, policy: dict, repo: str, image_input: str = "", only: str =
         "semgrep_config": ",".join([profile["semgrep_config"]] if profile.get("semgrep_config")
                                    else semgrep_rulesets(root, files, policy) + list(profile.get("semgrep_extra") or [])),
         "dockerfiles": dockerfiles,
+        "sonar_project": sonar_key,
+        "sonar_coverage": bool(policy.get("sonar_coverage", False)),
         "dast_target": dast_target,
         "ignore_unfixed": bool(policy.get("ignore_unfixed", True)),
         "exclude_paths": excludes,
@@ -306,6 +312,8 @@ CONFIG_ENV = {  # config.yml key -> env var holding a visible org/repo variable 
     "aws_role_arn": "VAR_CENSCAN_AWS_ROLE_ARN",
     "ntfy_url": "VAR_NTFY_URL",
     "trivy_db_repository": "VAR_TRIVY_DB_REPOSITORY",
+    "sonar_host": "VAR_SONAR_HOST",
+    "sonar_organization": "VAR_SONAR_ORGANIZATION",
 }
 
 
@@ -347,6 +355,8 @@ def main() -> int:
             fh.write(f"semgrep_config={result['semgrep_config']}\n")
             fh.write(f"dockerfiles={','.join(result['dockerfiles'])}\n")
             fh.write(f"dast_target={result['dast_target']}\n")
+            fh.write(f"sonar_project={result['sonar_project']}\n")
+            fh.write(f"sonar_coverage={str(result['sonar_coverage']).lower()}\n")
             fh.write(f"ignore_unfixed={str(result['ignore_unfixed']).lower()}\n")
             fh.write(f"exclude_paths={','.join(result['exclude_paths'])}\n")
             for k, v in result["settings"].items():

@@ -33,6 +33,7 @@ censcan scan.yml  (runs on the ARC scale set in the home k8s cluster)
 | a root `Dockerfile` (or `dockerfiles:` in `.scan-profile.yml`) | `image` | builds it in the scan job (never pushed), Trivy image |
 | an image ref (`image:` or the `image-ref` input) | `container` | Trivy image from the registry |
 | `dast_target:` in `.scan-profile.yml` or the `dast-target` input | `dast` | OWASP ZAP baseline (passive) |
+| listed under `sonar_projects` in `policy.yml` | `quality` | SonarQube Cloud (quality gate, bugs, code smells, duplication) |
 | ansible.cfg, roles, playbooks | `ansible` | ansible-lint |
 
 Weekly, `censcan-history-scan` checks **every commit on every branch** of every repo for secrets
@@ -42,6 +43,21 @@ The plan and the reason for each scan show at the top of every run's summary.
 `scans:` as a workflow input limits a run to some scan types, e.g. a post-deploy `dast` job.
 A Dockerfile that can't be built without build args or secrets gives a non-blocking
 `image-build-failed` finding; set `image_scan: false` for that repo or list the Dockerfiles that do build.
+
+## SonarQube Cloud (`quality`)
+
+Free plan: up to 50k lines of private code, pull request + default-branch analysis. Currently
+receipt-ai and finance-agent (`sonar_projects` in `policy.yml`; organization and host in `config.yml`).
+
+- **Report-only:** `gates.quality: []`. A failed quality gate shows in the summary, ntfy and the
+  Sonar dashboard but doesn't block. `[HIGH]` makes it block.
+- **Coverage is excluded** (`sonar_coverage: false`) because no test coverage is sent yet; otherwise
+  the default "Sonar way" gate fails every PR at 0%.
+- **Pushes to other branches are skipped** (the Free plan only analyses PRs and the default branch).
+- Each repo passes a `SONAR_TOKEN` repo secret to censcan (`secrets: SONAR_TOKEN: ...` on the censcan
+  job). The scanner is the official `@sonar/scan` npm package, pinned in `install-tools.sh`.
+- In SonarQube Cloud, turn **off Automatic Analysis** for these projects (CI analysis and automatic
+  analysis can't both run) and make sure the project's main branch name matches the repo's default branch.
 
 ## Policy, modes and exceptions
 

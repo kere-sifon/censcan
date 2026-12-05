@@ -13,6 +13,7 @@ gates:
   container: [CRITICAL]
   image:     [CRITICAL]
   dast:      [HIGH]       # ZAP baseline; High alerts are rare (missing CSP etc. are Medium)
+  quality:   []           # SonarQube quality gate: report-only. [HIGH] makes a failed gate block.
   ansible:   [CRITICAL, HIGH]
   policy:    [CRITICAL, HIGH]   # censcan's own rules, e.g. other-scanner
 
@@ -80,6 +81,15 @@ semgrep_by_extension:
 semgrep_by_dependency:
   react: [p/react]
   express: [p/expressjs]
+
+# SonarQube Cloud quality analysis (scan "quality"): repo -> Sonar project key. Free plan: 50k
+# lines of private code across these, PR + main-branch analysis. Each repo needs a SONAR_TOKEN
+# repo secret passed to censcan (secrets: SONAR_TOKEN: ...).
+sonar_projects:
+  kere-sifon/receipt-ai: kere-sifon_receipt-ai
+  kere-sifon/finance-agent: kere-sifon_finance-agent
+# No test coverage is sent yet, so coverage is excluded (otherwise "Sonar way" fails every PR at 0%).
+sonar_coverage: false
 
 # image: build each Dockerfile in the scan job (never pushed) and scan the result with Trivy.
 #   auto = whenever a root Dockerfile (or .scan-profile.yml `dockerfiles:`) exists; off = never

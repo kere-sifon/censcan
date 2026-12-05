@@ -7,6 +7,7 @@ GITLEAKS_VERSION="8.30.1"
 SEMGREP_VERSION="1.188.0"
 ANSIBLE_LINT_VERSION="26.11.1"
 ZAP_IMAGE="ghcr.io/zaproxy/zaproxy:2.17.1"   # OWASP ZAP for the dast scan
+SONAR_SCAN_VERSION="5.1.0"                  # official SonarSource npm scanner (@sonar/scan)
 
 BIN="${RUNNER_TEMP:-/tmp}/censcan-bin"
 mkdir -p "$BIN"

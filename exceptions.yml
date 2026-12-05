@@ -90,3 +90,12 @@ exceptions:
       consider resourceNames.
     owner: kere
     expires: 2027-06-04
+  - id: KSV-0056
+    repo: kere-sifon/project-hub
+    path: deploy/ci/rbac.yaml
+    reason: >-
+      CI deploy role must patch the app's own Service and HTTPRoute. Limited to update/patch on
+      those objects by name (resourceNames), no create, namespace-scoped; the Trivy rule doesn't
+      consider resourceNames.
+    owner: kere
+    expires: 2027-06-04

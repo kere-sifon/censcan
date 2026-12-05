@@ -74,6 +74,21 @@ role is assumed via OIDC, and its trust policy only accepts kere-sifon repos.
 Optional repo-level secrets on a repo that needs them: `NTFY_TOKEN` (if the ntfy topic needs
 auth), `CENSCAN_REGISTRY_USER` / `CENSCAN_REGISTRY_TOKEN` (private image pulls).
 
+## Gating deploys
+
+Every repo that deploys calls censcan as the first job of its deploy workflow, and the deploy job
+`needs:` it (`templates/pipeline-gate.yml`). The deploy only runs after a clean scan: no blocking
+findings under `policy.yml`. Repos without a deploy use the standalone caller (`templates/security-scan.yml`).
+
+## Repo rules (scan "policy")
+
+- **censcan is the only scanner.** Other scanners in workflows or a `.github/dependabot.yml` raise
+  `other-scanner` findings (`other_scanners` in `policy.yml`).
+- **Every deploy waits for censcan.** A workflow job that deploys (`deploy_patterns`) without depending
+  on a censcan scan job, directly or via other jobs, raises `ungated-deploy` (`ungated_deploys`).
+
+Both block in enforce mode, and both show in the weekly enroll table.
+
 ## Automation
 
 - **New repos:** the weekly enroll job opens a PR adding the caller. Merge it and scanning starts.

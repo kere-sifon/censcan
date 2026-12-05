@@ -77,13 +77,19 @@ def judge(findings: list[dict], policy: dict, exceptions: list[dict], repo: str,
 
 def policy_findings(others: list[dict], policy: dict) -> list[dict]:
     """Turn scanner references found outside censcan into findings the gate can judge."""
-    mode = policy.get("other_scanners", "block")
-    if mode == "off":
-        return []
-    sev = "HIGH" if mode == "block" else "MEDIUM"
-    return [{"scan": "policy", "tool": "censcan", "id": "other-scanner", "severity": sev,
-             "title": f"Scanning outside censcan ({o['match']}); remove it, censcan is the only scanner",
-             "path": o["path"], "line": o.get("line")} for o in others]
+    out = []
+    for o in others:
+        rule = o.get("rule", "other-scanner")
+        mode = policy.get("ungated_deploys" if rule == "ungated-deploy" else "other_scanners", "block")
+        if mode == "off":
+            continue
+        if rule == "ungated-deploy":
+            title = f"Job '{o.get('job')}' deploys ({o['match']}) without waiting for censcan; add `needs:` on the censcan job"
+        else:
+            title = f"Scanning outside censcan ({o['match']}); remove it, censcan is the only scanner"
+        out.append({"scan": "policy", "tool": "censcan", "id": rule, "severity": "HIGH" if mode == "block" else "MEDIUM",
+                    "title": title, "path": o["path"], "line": o.get("line")})
+    return out
 
 
 def summary_md(v: dict) -> str:

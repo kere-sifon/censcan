@@ -137,6 +137,48 @@ def other_scanners(root: Path, policy: dict, repo: str) -> list[dict]:
     return hits
 
 
+def ungated_deploys(root: Path, policy: dict, repo: str) -> list[dict]:
+    """Workflow jobs that deploy without depending (directly or transitively) on a censcan scan job."""
+    if policy.get("ungated_deploys", "block") == "off" or repo.endswith("/censcan"):
+        return []
+    pats = policy.get("deploy_patterns") or []
+    if not pats:
+        return []
+    deploy_re = re.compile("|".join(pats), re.I)
+    wf_dir = root / ".github" / "workflows"
+    hits: list[dict] = []
+    for wf in sorted(wf_dir.glob("*.y*ml")) if wf_dir.is_dir() else []:
+        try:
+            doc = yaml.safe_load(wf.read_text(encoding="utf-8")) or {}
+        except yaml.YAMLError:
+            continue
+        jobs = doc.get("jobs") if isinstance(doc, dict) else None
+        if not isinstance(jobs, dict):
+            continue
+        scan_jobs = {j for j, spec in jobs.items()
+                     if isinstance(spec, dict) and "censcan/.github/workflows/scan.yml" in str(spec.get("uses", ""))}
+
+        def needs(j: str) -> list[str]:
+            n = (jobs.get(j) or {}).get("needs") or []
+            return [n] if isinstance(n, str) else list(n)
+
+        def gated(j: str, seen: set) -> bool:
+            for n in needs(j):
+                if n in scan_jobs or (n not in seen and gated(n, seen | {n})):
+                    return True
+            return False
+
+        for j, spec in jobs.items():
+            if not isinstance(spec, dict) or j in scan_jobs:
+                continue
+            runs = " ".join(str(st.get("run", "")) for st in spec.get("steps") or [] if isinstance(st, dict))
+            m = deploy_re.search(runs)
+            if m and not gated(j, {j}):
+                hits.append({"rule": "ungated-deploy", "path": str(wf.relative_to(root)), "line": None,
+                             "job": j, "match": m.group(0).lower()})
+    return hits
+
+
 def plan(root: Path, policy: dict, repo: str, image_input: str = "") -> dict:
     profile = load_yaml(root / ".scan-profile.yml") or load_yaml(root / ".scan-profile.yaml")
     excludes = list(policy.get("exclude_paths") or []) + list(profile.get("paths_ignore") or [])
@@ -185,12 +227,18 @@ def plan(root: Path, policy: dict, repo: str, image_input: str = "") -> dict:
         scans = []
         notes.insert(0, "Scanning is disabled for this repo in censcan's policy.yml (disabled:). Nothing was scanned.")
     others = [] if disabled else other_scanners(root, policy, repo)
+    for o in others:
+        o["rule"] = "other-scanner"
+    ungated = [] if disabled else ungated_deploys(root, policy, repo)
     if others:
         notes.append(f"{len(others)} scanner reference(s) outside censcan; see the policy findings in the report.")
+    if ungated:
+        notes.append("Deploy job(s) not gated on censcan: " + ", ".join(f"{u['path']}:{u['job']}" for u in ungated))
     return {
         "repo": repo,
         "disabled": disabled,
         "other_scanners": others,
+        "ungated_deploys": ungated,
         "scans": scans,
         "mode": mode,
         "image": image,
@@ -242,7 +290,7 @@ def main() -> int:
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
             fh.write(f"scans={json.dumps(result['scans'])}\n")
             fh.write(f"disabled={str(result['disabled']).lower()}\n")
-            fh.write(f"other_scanners={json.dumps(result['other_scanners'])}\n")
+            fh.write(f"other_scanners={json.dumps(result['other_scanners'] + result['ungated_deploys'])}\n")
             fh.write(f"other_scanners_mode={load_yaml(Path(args.policy)).get('other_scanners', 'block')}\n")
             fh.write(f"mode={result['mode']}\n")
             fh.write(f"image={result['image']}\n")

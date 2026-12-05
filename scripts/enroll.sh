@@ -13,10 +13,21 @@ BRANCH="censcan/enroll"
 SKIP="$(python3 -c "import yaml;p=yaml.safe_load(open('$HERE/policy.yml'));print('\n'.join((p.get('enroll_skip') or [])+(p.get('disabled') or [])))")"
 SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/stdout}"
 
-echo "| Repo | Status | Other scanning (censcan should be the only one) |" >> "$SUMMARY"; echo "|---|---|---|" >> "$SUMMARY"
+echo "| Repo | Status | Other scanning (censcan should be the only one) | Deploys not gated on censcan |" >> "$SUMMARY"; echo "|---|---|---|---|" >> "$SUMMARY"
 # Anything here in a repo's workflows means scanning outside censcan.
 OTHER_SCANNERS="$(python3 -c "import yaml;print('|'.join(yaml.safe_load(open('$HERE/policy.yml')).get('other_scanner_patterns') or ['^\$']))")"
-row() { echo "| $1 | $2 | ${3:-none} |" >> "$SUMMARY"; }
+row() { echo "| $1 | $2 | ${3:-none} | ${UNGATED:-none} |" >> "$SUMMARY"; }
+# Same check as the gate (scripts/detect.py ungated_deploys) on a repo's downloaded workflows.
+ungated_for() {
+  python3 - "$1" "$HERE" "$2" <<'PYX'
+import sys; from pathlib import Path
+sys.path.insert(0, sys.argv[2] + "/scripts")
+import detect, yaml
+policy = yaml.safe_load(open(sys.argv[2] + "/policy.yml"))
+hits = detect.ungated_deploys(Path(sys.argv[1]), policy, sys.argv[3])
+print(", ".join(f"{Path(h['path']).name}:{h['job']}" for h in hits))
+PYX
+}
 CONTENT_B64="$(base64 -w0 < "$TEMPLATE")"
 PR_BODY="$(cat <<BODY
 Adds the thin caller for [censcan](https://github.com/$ORG/censcan). Scans are picked from this repo's contents; tune them with an optional \`.scan-profile.yml\`.
@@ -33,6 +44,7 @@ gh repo list "$ORG" --limit 500 --no-archived --source --json nameWithOwner,defa
   --jq '.[] | select(.defaultBranchRef != null) | "\(.nameWithOwner) \(.defaultBranchRef.name)"' |
 while read -r repo branch; do
   [ "$repo" = "$ORG/censcan" ] && continue
+  UNGATED=""
   if grep -qx "$repo" <<< "$SKIP"; then row "$repo" "skipped (enroll_skip/disabled)" "not checked"; continue; fi
 
   # Enrolled already if any workflow calls censcan's scan.yml (standalone caller or pipeline gate).
@@ -42,13 +54,16 @@ while read -r repo branch; do
   if out="$(gh api "repos/$repo/contents/.github/workflows?ref=$branch" --jq '.[] | select(.type=="file") | .path' 2>/dev/null)"; then
     wfs="$out"
   fi
-  others=""
+  others=""; UNGATED=""
+  wfcopy="$(mktemp -d)"; mkdir -p "$wfcopy/.github/workflows"
   for wf in $wfs; do
     body="$(gh api -H "Accept: application/vnd.github.raw" "repos/$repo/contents/$wf?ref=$branch" 2>/dev/null)" || continue
+    printf '%s\n' "$body" > "$wfcopy/$wf"
     if [ "$wf" != "$TARGET" ] && grep -q "$ORG/censcan/.github/workflows/scan.yml@" <<< "$body"; then gated="$wf"; fi
     hits="$(grep -v "censcan" <<< "$body" | grep -ioE "$OTHER_SCANNERS" | tr 'A-Z' 'a-z' | sort -u | paste -sd, - || true)"
     [ -n "$hits" ] && others="${others:+$others; }$(basename "$wf"): $hits"
   done
+  UNGATED="$(ungated_for "$wfcopy" "$repo" 2>/dev/null || echo "check failed")"; rm -rf "$wfcopy"
   if gh api "repos/$repo/contents/.github/dependabot.yml?ref=$branch" >/dev/null 2>&1; then
     others="${others:+$others; }dependabot.yml"
   fi

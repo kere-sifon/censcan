@@ -147,3 +147,31 @@ def test_other_scanners_detected_and_blocking(tmp_path):
     assert gate.policy_findings(p["other_scanners"], {**policy, "other_scanners": "warn"})[0]["severity"] == "MEDIUM"
     assert detect.plan(repo, {**policy, "other_scanners": "off"}, "o/r")["other_scanners"] == []
     assert detect.plan(repo, policy, "kere-sifon/censcan")["other_scanners"] == []
+
+
+def test_ungated_deploy_detected(tmp_path):
+    policy = {"ungated_deploys": "block", "deploy_patterns": ["kubectl (apply|set image)", "deploy\\.sh"],
+              "gates": {"policy": ["HIGH"]}}
+    gated = """jobs:
+  censcan:
+    uses: kere-sifon/censcan/.github/workflows/scan.yml@main
+  build:
+    needs: censcan
+    runs-on: x
+    steps: [{run: make}]
+  deploy:
+    needs: build
+    runs-on: x
+    steps: [{run: deploy/deploy.sh all}]
+"""
+    ungated = """jobs:
+  deploy:
+    runs-on: x
+    steps: [{run: kubectl apply -f k8s/}]
+"""
+    repo = make_repo(tmp_path, {".github/workflows/deploy.yml": gated, ".github/workflows/hotfix.yml": ungated})
+    p = detect.plan(repo, policy, "o/r")
+    assert [(u["path"], u["job"]) for u in p["ungated_deploys"]] == [(".github/workflows/hotfix.yml", "deploy")]
+    f = gate.policy_findings(p["ungated_deploys"], policy)
+    assert f[0]["id"] == "ungated-deploy" and f[0]["severity"] == "HIGH"
+    assert detect.plan(repo, {**policy, "ungated_deploys": "off"}, "o/r")["ungated_deploys"] == []

@@ -46,6 +46,21 @@ other_scanner_patterns:
   - osv-scanner
   - dependency-check
 
+# Every deploy must wait for censcan. A workflow job that deploys (matches a pattern below)
+# but doesn't depend on a censcan scan job, directly or through other jobs, is a finding
+# (scan "policy", id "ungated-deploy"). block / warn / off as for other_scanners.
+ungated_deploys: block
+deploy_patterns:
+  - "kubectl (apply|set image|rollout restart|replace|create)"
+  - "helm (upgrade|install)"
+  - deploy\.sh
+  - "docker (push|buildx build .*--push)"
+  - "terraform apply"
+  - "tofu apply"
+  - "aws ecs update-service"
+  - "vercel (deploy|--prod)"
+  - "flyctl deploy"
+
 # ntfy push when a run has findings at these severities, in audit mode too.
 notify_on: [CRITICAL]
 

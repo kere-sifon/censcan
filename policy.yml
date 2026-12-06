@@ -105,8 +105,8 @@ repos:
 
 # Off switch. Listed repos skip every scan and pass straight away (pipelines that need the
 # scan carry on); nothing in the repo changes. The enroll job also leaves them alone.
-disabled: []
-#  - kere-sifon/some-repo
+disabled:
+  - kere-sifon/homelab-gitops   # Dec 2026: GitOps manifests only; scanning off
 
 # Repos the enroll job never opens a PR on (scanning continues if already enrolled).
 enroll_skip: []

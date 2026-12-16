@@ -8,12 +8,18 @@
 runner: "homelab-k8s"                      # e.g. arc-runner-set
 
 # ci-triage hand-off. Must match the mcp-triage server's SCAN_RESULTS_S3_* settings.
+#
+# Published on purpose: the account ID, role ARN and bucket name are identifiers, not credentials.
+# No AWS keys exist anywhere; jobs get short-lived credentials through GitHub OIDC, and the role's
+# trust policy (terraform/main.tf) only accepts tokens from workflows in this GitHub org, matched by
+# its numeric org ID. The role can only upload files to the results bucket: no read, list or delete.
 s3_bucket: ci-triage-scan-results
 s3_prefix: ""
 aws_region: us-east-1
-aws_role_arn: "arn:aws:iam::870899748481:role/censcan-scan-upload"                # terraform output role_arn (trust is limited to kere-sifon repos)
+aws_role_arn: "arn:aws:iam::870899748481:role/censcan-scan-upload"   # terraform output role_arn
 
-# ntfy topic URL for alerts, e.g. https://ntfy.k8s.keresifon.com/censcan
+# ntfy topic URLs for alerts. Public too: the topic is write-protected, so posting needs the
+# NTFY_TOKEN secret (runner pods get it from a k8s secret; GitHub-hosted jobs from a repo secret).
 ntfy_url: https://ntfy.k8s.keresifon.com/censcan
 # Same topic at an address GitHub-hosted runners can reach (censcan's own jobs and fork PRs run there).
 ntfy_public_url: https://ntfy.keresifon.com/censcan

@@ -5,9 +5,13 @@ everything else (which scans run, the scanner versions, the gates, the exception
 
 ## At a glance
 
-A one-person platform team's answer to "every repo has its own half-configured scanner": one
-reusable GitHub Actions workflow that every repo in the org calls, which works out what to scan
-from the repo's contents and blocks the deploy until the scan passes.
+**Security scanning as a platform service.** censcan centralizes CI security for every repository
+in the `kere-sifon` GitHub organization: one reusable workflow, one policy file, one set of pinned
+scanner versions. Each repo opts in with a three-line caller; censcan reads the repo's contents,
+selects the scans that apply, and blocks the deploy job until the scan passes. It gates **28
+repositories**, including services that deploy to a self-hosted Kubernetes cluster, and its first
+enforced rollout surfaced and drove fixes for critical and high findings, from vulnerable framework
+versions to secrets in git history.
 
 - **Picks the scans itself.** Reads each repo's files and runs only what applies: secrets
   (gitleaks), SAST (Semgrep, rulesets chosen per language and framework), dependencies, IaC,

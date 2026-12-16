@@ -3,6 +3,35 @@
 Central security scanning for the `kere-sifon` repos. Each repo carries a three-line caller;
 everything else (which scans run, the scanner versions, the gates, the exceptions) lives here.
 
+## At a glance
+
+A one-person platform team's answer to "every repo has its own half-configured scanner": one
+reusable GitHub Actions workflow that every repo in the org calls, which works out what to scan
+from the repo's contents and blocks the deploy until the scan passes.
+
+- **Picks the scans itself.** Reads each repo's files and runs only what applies: secrets
+  (gitleaks), SAST (Semgrep, rulesets chosen per language and framework), dependencies, IaC,
+  Ansible and built container images (Trivy), passive DAST (OWASP ZAP) and code quality
+  (SonarQube Cloud). No per-repo config needed; an optional `.scan-profile.yml` can only add or
+  narrow, never weaken.
+- **A real gate, not a report.** Deploy jobs `needs:` the scan, so a blocking finding stops the
+  release. Blocking severities are set per scan type in one `policy.yml`; repos default to enforce.
+- **Exceptions that expire.** Accepted findings live in `exceptions.yml` with an owner, a reason and
+  an expiry date. An expired exception blocks again, so the list can't turn into a quiet bypass.
+- **One scanner, enforced.** Detects other scanners or deploy workflows that skip the gate and
+  fails the repo on them. A weekly job finds repos with no caller and opens the enrolment PR.
+- **Looks back as well as forward.** A weekly scan of every commit on every branch of every repo
+  finds secrets that were committed and later deleted.
+- **Feeds an AI triage agent.** Results go to S3 for [ci-triage](https://github.com/kere-sifon/mcp-triage),
+  an MCP server that classifies findings with a LangGraph/Bedrock pipeline. Alerts go to ntfy.
+- **Supply-chain hygiene in the scanner itself.** Every action pinned to a commit SHA, every tool
+  download checksum-verified, AWS access via OIDC (no stored keys), scans run on an ARC runner
+  scale set in a home Kubernetes cluster, and code from fork PRs only ever runs on GitHub-hosted
+  runners.
+
+**Stack:** GitHub Actions (reusable workflows), Python, Bash, Trivy, Semgrep, gitleaks,
+ansible-lint, OWASP ZAP, SonarQube Cloud, AWS (S3, IAM OIDC, Terraform), Kubernetes (ARC), ntfy.
+
 ```
 repo push / PR
    │  deploy.yml with a censcan job first (repos that deploy, templates/pipeline-gate.yml)
@@ -99,13 +128,17 @@ role is assumed via OIDC, and its trust policy only accepts kere-sifon repos.
 4. **GitHub App for enroll and the history scan** (org-owned, installed on all kere-sifon repos):
    Contents, Pull requests and Workflows read/write. Save its Client ID as the censcan **repo**
    variable `CENSCAN_APP_CLIENT_ID` and its private key as the **repo** secret `CENSCAN_APP_PRIVATE_KEY`.
-   Also set the repo variable `CENSCAN_RUNNER=homelab-k8s` so those jobs run in the cluster and can reach ntfy.
+   censcan's own workflows (CI, enroll, history scan, its self-scan) run on GitHub-hosted runners
+   because the repo is public; repos that call `scan.yml` still run on `CENSCAN_RUNNER`.
+   Add the censcan **repo** secret `NTFY_TOKEN` so those jobs can post alerts.
 5. **Check it:** censcan's own push runs `security-scan` against itself. Then run **censcan-enroll**
    by hand with `apply` unchecked and read the dry-run table, then once with `apply` ticked.
 
 **ntfy:** the topic is write-protected. Scans on the homelab runners use the `NTFY_TOKEN` env var
 the ARC runner pods get from the `censcan-ntfy` secret in `arc-runners`, so repos need nothing.
 A repo can still pass its own `NTFY_TOKEN` secret explicitly (never `secrets: inherit`).
+Jobs on GitHub-hosted runners can't reach the in-cluster address, so they post to
+`ntfy_public_url` (same topic, internet-facing) with the `NTFY_TOKEN` secret instead.
 `CENSCAN_REGISTRY_USER` / `CENSCAN_REGISTRY_TOKEN` are optional, for private image pulls.
 
 **Runners:** scan jobs run on the ARC scale set from `config.yml`; the tiny detect job and any

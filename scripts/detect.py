@@ -311,6 +311,7 @@ CONFIG_ENV = {  # config.yml key -> env var holding a visible org/repo variable 
     "aws_region": "VAR_SCAN_RESULTS_AWS_REGION",
     "aws_role_arn": "VAR_CENSCAN_AWS_ROLE_ARN",
     "ntfy_url": "VAR_NTFY_URL",
+    "ntfy_public_url": "VAR_NTFY_PUBLIC_URL",
     "trivy_db_repository": "VAR_TRIVY_DB_REPOSITORY",
     "sonar_host": "VAR_SONAR_HOST",
     "sonar_organization": "VAR_SONAR_ORGANIZATION",

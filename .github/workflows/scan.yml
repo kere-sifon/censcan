@@ -53,8 +53,9 @@ env:
 jobs:
   detect:
     name: detect
-    # Tiny job; on GitHub-hosted unless CENSCAN_RUNNER is visible to the repo.
-    runs-on: ${{ inputs.runner || vars.CENSCAN_RUNNER || 'ubuntu-latest' }}
+    # Tiny job; on GitHub-hosted unless CENSCAN_RUNNER is visible to the repo. A fork PR always goes
+    # to GitHub-hosted, here as in the scan jobs, so outside code never runs on the home cluster.
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || inputs.runner || vars.CENSCAN_RUNNER || 'ubuntu-latest' }}
     outputs:
       scans: ${{ steps.plan.outputs.scans }}
       disabled: ${{ steps.plan.outputs.disabled }}
@@ -76,6 +77,7 @@ jobs:
       aws_region: ${{ steps.plan.outputs.aws_region }}
       aws_role_arn: ${{ steps.plan.outputs.aws_role_arn }}
       ntfy_url: ${{ steps.plan.outputs.ntfy_url }}
+      ntfy_public_url: ${{ steps.plan.outputs.ntfy_public_url }}
       trivy_db_repository: ${{ steps.plan.outputs.trivy_db_repository }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -104,6 +106,7 @@ jobs:
           VAR_SCAN_RESULTS_AWS_REGION: ${{ vars.SCAN_RESULTS_AWS_REGION }}
           VAR_CENSCAN_AWS_ROLE_ARN: ${{ vars.CENSCAN_AWS_ROLE_ARN }}
           VAR_NTFY_URL: ${{ vars.NTFY_URL }}
+          VAR_NTFY_PUBLIC_URL: ${{ vars.NTFY_PUBLIC_URL }}
           VAR_TRIVY_DB_REPOSITORY: ${{ vars.TRIVY_DB_REPOSITORY }}
         run: |
           python "$CENSCAN_DIR/scripts/detect.py" --repo-root . \
@@ -245,9 +248,10 @@ jobs:
         if: steps.aws.outcome == 'failure'
         run: echo "::warning::Could not assume the censcan AWS role; results were not sent to ci-triage (see the AWS credentials step)."
       - name: Notify ntfy
-        if: steps.gate.outputs.notify == 'true' && needs.detect.outputs.ntfy_url != ''
+        if: steps.gate.outputs.notify == 'true' && (needs.detect.outputs.ntfy_url != '' || needs.detect.outputs.ntfy_public_url != '')
         env:
           NTFY_URL: ${{ needs.detect.outputs.ntfy_url }}
+          NTFY_PUBLIC_URL: ${{ needs.detect.outputs.ntfy_public_url }}
           NTFY_TOKEN_SECRET: ${{ secrets.NTFY_TOKEN }}   # repo secret, if passed; else the runner pod's NTFY_TOKEN env
           HEADLINE: ${{ steps.gate.outputs.headline }}
           BLOCKING: ${{ steps.gate.outputs.blocking }}
@@ -256,6 +260,9 @@ jobs:
           prio=default; tags=warning
           [ "$BLOCKING" = "true" ] && prio=high && tags=rotating_light
           token="${NTFY_TOKEN_SECRET:-${NTFY_TOKEN:-}}"
+          # GitHub-hosted runners can't reach the in-cluster ntfy address; use the public one there.
+          [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ] && [ -n "$NTFY_PUBLIC_URL" ] && NTFY_URL="$NTFY_PUBLIC_URL"
+          [ -n "$NTFY_URL" ] || { echo "no ntfy URL for this runner"; exit 0; }
           auth=(); [ -n "$token" ] && auth=(-H "Authorization: Bearer $token")
           curl -fsS --max-time 15 "${auth[@]}" \
             -H "Title: censcan ${GITHUB_REPOSITORY#*/}" -H "Priority: $prio" -H "Tags: $tags" \

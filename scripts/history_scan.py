@@ -88,7 +88,10 @@ def main() -> int:
         except subprocess.CalledProcessError as e:
             errors.append(f"{repo}: {(e.stderr or str(e)).strip().splitlines()[-1][:160]}")
 
-    Path(a.out).write_text(json.dumps({"leaks": rows, "errors": errors}, indent=1))
+    run_url = (f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+               if os.environ.get("GITHUB_RUN_ID") else None)
+    Path(a.out).write_text(json.dumps({"org": a.org, "scanned_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+                                       "run_url": run_url, "leaks": rows, "errors": errors}, indent=1))
     repos_hit = sorted({r["repo"] for r in rows})
     headline = (f"history secrets: {len(rows)} in {len(repos_hit)} repo(s)" if rows
                 else "history secrets: none found")

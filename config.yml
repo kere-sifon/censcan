@@ -15,6 +15,8 @@ aws_role_arn: "arn:aws:iam::870899748481:role/censcan-scan-upload"              
 
 # ntfy topic URL for alerts, e.g. https://ntfy.k8s.keresifon.com/censcan
 ntfy_url: https://ntfy.k8s.keresifon.com/censcan
+# Same topic at an address GitHub-hosted runners can reach (censcan's own jobs and fork PRs run there).
+ntfy_public_url: https://ntfy.keresifon.com/censcan
 
 # Optional Nexus proxy of ghcr.io/aquasecurity/trivy-db
 trivy_db_repository: ""

@@ -7,7 +7,9 @@ permissions:
   contents: read
 jobs:
   test:
-    runs-on: ${{ vars.CENSCAN_RUNNER || 'ubuntu-latest' }}
+    # censcan is public: its own jobs run on GitHub-hosted runners (free for public repos) so a
+    # fork PR can never reach the home cluster. Repos that call scan.yml still use CENSCAN_RUNNER.
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -1,6 +1,7 @@
 # Weekly secret scan of every commit on every branch of every kere-sifon repo. Push scans only
 # look at current files; this finds secrets that were committed and later deleted. Report-only:
-# results go to the run summary and ntfy, and the fix is rotating the secret.
+# results go to the run summary, ntfy and the ci-triage bucket (_history/, read by ci-triage's
+# get_history_secrets tool); the fix is rotating the secret.
 name: censcan-history-scan
 
 on:
@@ -10,10 +11,13 @@ on:
 
 permissions:
   contents: read
+  id-token: write   # OIDC to AWS, to hand results to ci-triage
 
 jobs:
   history:
-    runs-on: ${{ vars.CENSCAN_RUNNER || 'ubuntu-latest' }}
+    # censcan is public: its own jobs run on GitHub-hosted runners (free for public repos) so a
+    # fork PR can never reach the home cluster. Repos that call scan.yml still use CENSCAN_RUNNER.
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -46,13 +50,37 @@ jobs:
         run: |
           python scripts/history_scan.py --org "${{ github.repository_owner }}" \
             --policy policy.yml --exceptions exceptions.yml --out "$RUNNER_TEMP/history.json"
+      - name: Read ci-triage settings
+        id: cfg
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import yaml
+          c = yaml.safe_load(open("config.yml")) or {}
+          for k in ("s3_bucket", "s3_prefix", "aws_region", "aws_role_arn"):
+              print(f"{k}={c.get(k) or ''}")
+          PY
+      - name: AWS credentials (OIDC)
+        id: aws
+        if: steps.cfg.outputs.s3_bucket != '' && steps.cfg.outputs.aws_role_arn != ''
+        continue-on-error: true
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ steps.cfg.outputs.aws_role_arn }}
+          aws-region: ${{ steps.cfg.outputs.aws_region }}
+      - name: Upload to ci-triage
+        if: steps.aws.outcome == 'success'
+        continue-on-error: true
+        run: |
+          python scripts/upload_s3.py --bucket "${{ steps.cfg.outputs.s3_bucket }}" \
+            --prefix "${{ steps.cfg.outputs.s3_prefix }}" --history "$RUNNER_TEMP/history.json"
       - name: Notify ntfy
         if: steps.scan.outputs.total != '0'
         env:
           HEADLINE: ${{ steps.scan.outputs.headline }}
+          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          url="$(python -c "import yaml;print(yaml.safe_load(open('config.yml')).get('ntfy_url') or '')")"
+          url="$(python -c "import yaml;c=yaml.safe_load(open('config.yml'));print(c.get('ntfy_public_url') or c.get('ntfy_url') or '')")"
           [ -n "$url" ] || exit 0
           auth=(); [ -n "${NTFY_TOKEN:-}" ] && auth=(-H "Authorization: Bearer $NTFY_TOKEN")
           curl -fsS --max-time 15 "${auth[@]}" -H "Title: censcan history scan" -H "Priority: high" \

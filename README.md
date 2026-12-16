@@ -197,7 +197,6 @@ HTTPRoute by name, which Trivy's KSV-0056 still flags; each has a dated exceptio
 - The `ungated-deploy` rule only reads GitHub Actions workflows, not external deployers like Vercel.
 - The `image` scan builds images without the build args or secrets a deploy passes; Dockerfiles that
   need them to build show as `image-build-failed`.
-- Repos under the personal `keresifon` account aren't covered by enroll; copy the caller in by hand.
 
 ## Local use
 

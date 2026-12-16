@@ -65,7 +65,6 @@ data "aws_iam_policy_document" "trust" {
       variable = "token.actions.githubusercontent.com:sub"
       values = [
         "repo:${var.github_org}@${var.github_org_id}/*", # current format (with IDs)
-        "repo:${var.github_org}/*",                       # older format, in case a token still uses it
       ]
     }
   }
